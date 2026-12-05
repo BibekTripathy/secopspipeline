@@ -118,6 +118,39 @@ func (s *Server) rejectHold(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// expireHold answers POST /api/holds/{id}/expire through
+// gateway.Reviewer.ExpireHold: the reviewer gives up on a pending push without
+// approving or rejecting it. Nothing is forwarded.
+func (s *Server) expireHold(w http.ResponseWriter, r *http.Request) {
+	h, ok := s.lookupHold(w, r)
+	if !ok {
+		return
+	}
+	note, ok := decisionRequest(w, r)
+	if !ok {
+		return
+	}
+	p, _ := PrincipalFrom(r.Context())
+	who, via := reviewer(p)
+
+	err := s.data.Reviewer.ExpireHold(r.Context(), h.ID, who, via, note)
+	switch {
+	case err == nil:
+		s.log.Info("dashboard decision", append([]any{"push", h.ID, "user", p.Username, "decision", "expired"}, clientip.From(r).LogAttrs()...)...)
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status": "expired", "message": "expired; nothing was forwarded"})
+	case errors.Is(err, gateway.ErrAlreadyExpired):
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status": "already_expired", "message": err.Error()})
+	case errors.Is(err, gateway.ErrHoldConflict):
+		writeError(w, http.StatusConflict, "this push has already been approved or rejected")
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not found")
+	default:
+		s.decisionError(w, r, h.ID, p, err)
+	}
+}
+
 // decisionError maps the failures the two decisions share. The log line names
 // the push and the user and carries the error; it never carries the note,
 // which a reviewer may have pasted a secret into.

@@ -212,6 +212,7 @@ func (s *Server) registerDataRoutes() {
 	s.router.handle(get, "/api/holds/{id}", s.protect(http.HandlerFunc(s.showHold)))
 	s.router.handle(post, "/api/holds/{id}/approve", s.protect(http.HandlerFunc(s.approveHold)))
 	s.router.handle(post, "/api/holds/{id}/reject", s.protect(http.HandlerFunc(s.rejectHold)))
+	s.router.handle(post, "/api/holds/{id}/expire", s.protect(http.HandlerFunc(s.expireHold)))
 	s.router.handle(get, "/api/audit", s.protect(http.HandlerFunc(s.listAudit)))
 	s.router.handle(get, "/api/overview", s.protect(http.HandlerFunc(s.overview)))
 }

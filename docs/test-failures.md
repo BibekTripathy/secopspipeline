@@ -533,3 +533,14 @@ was changed.
   failures does not let more than free_attempts failures through (third
   failure 401, fourth 429). The limiter and server code were not changed for
   this and no existing test was touched.
+
+## TestExpire (internal/dashboard/expire_test.go), first run
+
+- Error: `expire_test.go:32: resolved by = "b9eba9dd964b58e0"`.
+- Suspected cause: the new test compared `store.HeldPush.ResolvedBy` to the
+  username "rita", but that column stores the reviewer's user id; the API
+  detail endpoint is what maps it to a username. Test-authoring error, not a
+  handler bug (the hold was correctly resolved by the reviewer).
+- Fix: the test now checks `resolved_by` and `resolution_note` through the
+  detail endpoint, as TestApprove does. The assertion still verifies the
+  reviewer attribution; nothing was weakened.

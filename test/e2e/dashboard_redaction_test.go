@@ -497,6 +497,46 @@ func testPlantedSecrets(t *testing.T) {
 	c.do("approve rejected hold (conflict)", Request{Method: "POST", Path: approve(feat), JSON: map[string]string{"note": "too late"}}, 409)
 	c.do("reject approved hold (conflict)", Request{Method: "POST", Path: reject(mainID), JSON: map[string]string{"note": "too late"}}, 409)
 
+	// --- expire: error paths on resolved holds, then a real expire of a spare hold ---
+	expire := func(id string) string { return "/api/holds/" + id + "/expire" }
+	c.do("expire without CSRF", Request{Method: "POST", Path: expire(mainID), JSON: map[string]string{"note": "ok"}, NoCSRF: true}, 403)
+	c.do("expire wrong content type", Request{Method: "POST", Path: expire(mainID), Body: []byte(`{"note":"ok"}`), ContentType: "text/plain"}, 415)
+	c.do("expire empty note", Request{Method: "POST", Path: expire(mainID), JSON: map[string]string{"note": ""}}, 400)
+	c.do("expire unknown hold", Request{Method: "POST", Path: expire("does-not-exist"), JSON: map[string]string{"note": "ok"}}, 404)
+	for _, sp := range []secretSpec{specs[0], specs[1]} {
+		r := c.do("expire note with secret "+sp.Name, Request{Method: "POST", Path: expire(mainID), JSON: map[string]string{"note": "dropping it, the key is " + sp.Raw}}, 400)
+		if !strings.Contains(string(r.Body), sp.Rule) || !strings.Contains(string(r.Body), sp.Masked) {
+			t.Errorf("note-with-secret error for %s should name rule %q and the masked excerpt %q, got %s", sp.Name, sp.Rule, sp.Masked, r.Body)
+		}
+	}
+	c.do("expire approved hold (conflict)", Request{Method: "POST", Path: expire(mainID), JSON: map[string]string{"note": "too late"}}, 409)
+	c.do("expire rejected hold (conflict)", Request{Method: "POST", Path: expire(feat), JSON: map[string]string{"note": "too late"}}, 409)
+
+	// A third hold, created after the two above are decided so the earlier
+	// accounting is untouched, is expired for real.
+	wt.Git(t, "checkout", "--quiet", "-b", "feature/spare")
+	wt.Commit(t, "spare experiment", map[string]string{"spare/release.sh": cGH.Content + "\n# spare\n"})
+	if out, err := wt.Push("feature/spare"); err == nil {
+		t.Fatalf("push of feature/spare was not held:\n%s", out)
+	}
+	spare := ""
+	for _, h := range decode[holdsList](t, c.do("GET /api/holds (spare)", Request{Method: "GET", Path: "/api/holds"}, 200)).Holds {
+		if h.Ref == "refs/heads/feature/spare" {
+			spare = h.ID
+		}
+	}
+	if spare == "" {
+		t.Fatal("the spare hold is not listed")
+	}
+	c.do("expire spare hold", Request{Method: "POST", Path: expire(spare), JSON: map[string]string{"note": "abandoned experiment"}}, 200)
+	c.do("expire spare hold again (idempotent)", Request{Method: "POST", Path: expire(spare), JSON: map[string]string{"note": "again"}}, 200)
+	if d := decode[holdDetailJSON](t, c.do("GET spare hold (after expire)", Request{Method: "GET", Path: "/api/holds/" + spare}, 200)); d.State != "expired" {
+		t.Errorf("spare hold state = %q, want expired", d.State)
+	}
+	if got := f.UpstreamRev("refs/heads/feature/spare"); got != "" {
+		t.Errorf("expired branch reached upstream: %s", got)
+	}
+
 	f.WaitUpstreamRev(t, "refs/heads/main", mainHead, 15*time.Second) // approval really forwards
 	if got := f.UpstreamRev("refs/heads/feature/billing"); got != "" {
 		t.Errorf("rejected branch reached upstream: %s", got)

@@ -6,7 +6,7 @@ import { Card, ErrorBox, linkCls, Loading, PageTitle, SeverityBadge, tableWrap, 
 import { formatTime, useLoad, useTitle } from '../hooks'
 import type { HoldDetail as Hold } from '../types'
 
-type Decision = 'approve' | 'reject'
+type Decision = 'approve' | 'reject' | 'expire'
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -37,7 +37,9 @@ function DecisionPanel({ hold, onDone }: { hold: Hold; onDone: () => void }) {
       const res =
         kind === 'approve'
           ? await api.approve(hold.id, note, session.csrf_token)
-          : await api.reject(hold.id, note, session.csrf_token)
+          : kind === 'reject'
+            ? await api.reject(hold.id, note, session.csrf_token)
+            : await api.expire(hold.id, note, session.csrf_token)
       // 202 "queued" is not "forwarded": say only what the server promised.
       if (kind === 'approve' && res.status === 'queued') {
         setMessage('Approved — queued for forwarding')
@@ -112,13 +114,23 @@ function DecisionPanel({ hold, onDone }: { hold: Hold; onDone: () => void }) {
             >
               Reject
             </button>
+            <button
+              type="button"
+              disabled={!canDecide}
+              onClick={() => setConfirming('expire')}
+              className="rounded bg-slate-600 px-4 py-2 font-medium text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Expire
+            </button>
           </div>
           {confirming && (
             <div role="alertdialog" aria-labelledby={`${id}-ch`} className="mt-4 rounded-lg border border-amber-400 bg-amber-50 p-4 text-amber-950 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-50">
               <p id={`${id}-ch`} className="font-medium">
                 {confirming === 'approve'
                   ? 'Approve this push? It will be queued for forwarding to the upstream repository.'
-                  : 'Reject this push? It will not be forwarded.'}
+                  : confirming === 'reject'
+                    ? 'Reject this push? It will not be forwarded.'
+                    : 'Expire this push? It will not be forwarded, and its quarantine copy will be deleted.'}
               </p>
               <p className="mt-1 whitespace-pre-wrap break-words text-sm">Comment: {note}</p>
               <div className="mt-3 flex gap-3">

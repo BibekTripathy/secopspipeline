@@ -80,6 +80,8 @@ export const api = {
     request<DecisionResult>(`/api/holds/${enc(id)}/approve`, { method: 'POST', body: { note }, csrf }),
   reject: (id: string, note: string, csrf: string) =>
     request<DecisionResult>(`/api/holds/${enc(id)}/reject`, { method: 'POST', body: { note }, csrf }),
+  expire: (id: string, note: string, csrf: string) =>
+    request<DecisionResult>(`/api/holds/${enc(id)}/expire`, { method: 'POST', body: { note }, csrf }),
   audit: (page: number, perPage: number) =>
     request<AuditPage>(`/api/audit?page=${page}&per_page=${perPage}`),
 }
