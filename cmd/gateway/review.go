@@ -21,15 +21,16 @@ func runReview(args []string) error {
 	approve := fs.String("approve", "", "approve and forward a held push")
 	reject := fs.String("reject", "", "reject a held push")
 	expire := fs.Duration("expire", 0, "expire pending pushes older than this")
+	expireID := fs.String("expire-id", "", "expire one held push now (requires -as and -note)")
 	as := fs.String("as", "", "username of the reviewer making the decision")
-	note := fs.String("note", "", "why the push is approved or rejected (required with -approve and -reject)")
+	note := fs.String("note", "", "why the push is approved, rejected or expired (required with -approve, -reject and -expire-id)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
 	// Checked before anything is opened, so the mistake is reported at once.
-	if (*approve != "" || *reject != "") && strings.TrimSpace(*note) == "" {
-		return fmt.Errorf("-note is required with -approve and -reject: say why the push is approved or rejected")
+	if (*approve != "" || *reject != "" || *expireID != "") && strings.TrimSpace(*note) == "" {
+		return fmt.Errorf("-note is required with -approve, -reject and -expire-id: say why the push is approved, rejected or expired")
 	}
 
 	ctx := context.Background()
@@ -95,6 +96,22 @@ func runReview(args []string) error {
 		}
 		fmt.Printf("rejected %s; nothing was forwarded\n", *reject)
 		return nil
+	case *expireID != "":
+		rev, err := gateway.ResolveReviewer(ctx, db, *as)
+		if err != nil {
+			return err
+		}
+		err = r.ExpireHold(ctx, *expireID, rev, "cli", *note)
+		if errors.Is(err, gateway.ErrAlreadyExpired) {
+			// Expiring twice is harmless: report it, do not fail.
+			fmt.Println(err)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Printf("expired %s; nothing was forwarded\n", *expireID)
+		return nil
 	case *expire > 0:
 		stale, err := r.Expire(ctx, *expire)
 		if err != nil {
@@ -104,7 +121,7 @@ func runReview(args []string) error {
 		return nil
 	}
 
-	return fmt.Errorf("nothing to do: pass -list, -show, -approve, -reject or -expire")
+	return fmt.Errorf("nothing to do: pass -list, -show, -approve, -reject, -expire or -expire-id")
 }
 
 // approvedMessage says the push is queued, and whether the first delivery
@@ -171,5 +188,6 @@ func showHeld(ctx context.Context, r *gateway.Reviewer, id string) error {
 	}
 	fmt.Printf("\napprove with:  gateway review -approve %s -as <you> -note \"<why>\"\n", h.ID)
 	fmt.Printf("reject with:   gateway review -reject  %s -as <you> -note \"<why>\"\n", h.ID)
+	fmt.Printf("expire with:   gateway review -expire-id %s -as <you> -note \"<why>\"\n", h.ID)
 	return nil
 }

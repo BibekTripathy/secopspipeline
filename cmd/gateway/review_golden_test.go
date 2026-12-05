@@ -92,7 +92,8 @@ func TestShowHeldGolden(t *testing.T) {
 		"            no location [x****y]\n" +
 		"\nwhy it was held:\n  - rule \"any-secret\" -> hold\n" +
 		"\napprove with:  gateway review -approve p1 -as <you> -note \"<why>\"\n" +
-		"reject with:   gateway review -reject  p1 -as <you> -note \"<why>\"\n"
+		"reject with:   gateway review -reject  p1 -as <you> -note \"<why>\"\n" +
+		"expire with:   gateway review -expire-id p1 -as <you> -note \"<why>\"\n"
 	if got != want {
 		t.Errorf("showHeld output changed.\n got: %q\nwant: %q", got, want)
 	}
@@ -105,7 +106,8 @@ func TestShowHeldGolden(t *testing.T) {
 		"commits  ..ccc\nactor    dev\nstate    pending\nwaiting  just now\n\n" +
 		"no findings recorded\n" +
 		"\napprove with:  gateway review -approve p2 -as <you> -note \"<why>\"\n" +
-		"reject with:   gateway review -reject  p2 -as <you> -note \"<why>\"\n"
+		"reject with:   gateway review -reject  p2 -as <you> -note \"<why>\"\n" +
+		"expire with:   gateway review -expire-id p2 -as <you> -note \"<why>\"\n"
 	if got != want {
 		t.Errorf("showHeld (no findings) output changed.\n got: %q\nwant: %q", got, want)
 	}

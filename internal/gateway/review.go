@@ -44,8 +44,15 @@ func (r *Reviewer) Get(ctx context.Context, id string) (store.HeldPush, error) {
 // idempotent behaviour treat it as success.
 var ErrAlreadyApproved = errors.New("already approved")
 
+// ErrAlreadyExpired is returned (wrapped in an AlreadyExpiredError) by
+// ExpireHold for a hold that was already expired. Expiring again is a no-op:
+// nothing is audited or changed. Callers that want idempotent behaviour treat
+// it as success.
+var ErrAlreadyExpired = errors.New("already expired")
+
 // ErrHoldConflict is returned by Approve for a hold that was rejected or
-// expired, so it can no longer be approved.
+// expired, so it can no longer be approved, and by ExpireHold for a hold that
+// was approved or rejected.
 var ErrHoldConflict = errors.New("hold already resolved")
 
 // ErrNoteRequired is returned by Approve and Reject when the note is empty
@@ -68,6 +75,16 @@ func (e *AlreadyApprovedError) Error() string {
 
 // Is makes errors.Is(err, ErrAlreadyApproved) match.
 func (e *AlreadyApprovedError) Is(target error) bool { return target == ErrAlreadyApproved }
+
+// AlreadyExpiredError says which push was expired before.
+type AlreadyExpiredError struct{ ID string }
+
+func (e *AlreadyExpiredError) Error() string {
+	return fmt.Sprintf("push %s was already expired; nothing was forwarded", e.ID)
+}
+
+// Is makes errors.Is(err, ErrAlreadyExpired) match.
+func (e *AlreadyExpiredError) Is(target error) bool { return target == ErrAlreadyExpired }
 
 // ApproveResult says where an approved push stands. The push is always
 // queued by the time Approve returns; it is not necessarily forwarded.
@@ -210,8 +227,70 @@ func (r *Reviewer) Reject(ctx context.Context, id string, who ReviewerIdentity, 
 	return nil
 }
 
+// ExpireHold is a manual, attributed expiry of one held push: the reviewer
+// gives up on it without approving or rejecting it. Nothing is forwarded and
+// the quarantine repository is reclaimed. It shares expireHold with the
+// age-based Expire, so both audit and resolve in exactly the same way.
+//
+// A note is required, by the same rule as Approve and Reject, and is checked
+// before anything touches the database. Expiring an expired hold returns
+// ErrAlreadyExpired and writes nothing; an approved or rejected one returns
+// ErrHoldConflict.
+func (r *Reviewer) ExpireHold(ctx context.Context, id string, who ReviewerIdentity, via, note string) error {
+	note, err := requireNote(who, note, "expired")
+	if err != nil {
+		return err
+	}
+	h, err := r.DB.HeldPushByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := expirable(h); err != nil {
+		return err
+	}
+	if err := r.expireHold(ctx, h, who.ID, who.Username, via, note); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			// Lost a race with another reviewer: report what they did.
+			if cur, gerr := r.DB.HeldPushByID(ctx, id); gerr == nil {
+				if eerr := expirable(cur); eerr != nil {
+					return eerr
+				}
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+// expirable classifies a hold for ExpireHold: nil if it is pending,
+// ErrAlreadyExpired if it was expired, and ErrHoldConflict if it was approved
+// or rejected.
+func expirable(h store.HeldPush) error {
+	switch h.State {
+	case store.HeldPending:
+		return nil
+	case store.HeldExpired:
+		return &AlreadyExpiredError{ID: h.ID}
+	default:
+		return fmt.Errorf("push %s is already %s: %w", h.ID, h.State, ErrHoldConflict)
+	}
+}
+
+// expireHold is the one place a hold is expired, for both ExpireHold and
+// Expire: the audit entry is appended before the state change commits (a
+// failed append rolls back and leaves the hold pending), and the quarantine
+// is reclaimed only on success.
+func (r *Reviewer) expireHold(ctx context.Context, h store.HeldPush, byUserID, actor, via, note string) error {
+	if err := r.decide(ctx, h, store.HeldExpired, byUserID, actor, via, note, nil); err != nil {
+		return err
+	}
+	r.cleanup(ctx, h)
+	return nil
+}
+
 // Expire resolves pushes older than age and reclaims their quarantine
-// repositories, so an unreviewed hold does not keep disk forever.
+// repositories, so an unreviewed hold does not keep disk forever. It shares
+// expireHold with ExpireHold (the manual, attributed path).
 //
 // Each push is audited and resolved on its own. If the audit entry cannot
 // be written, that push (and the rest) stays pending and Expire returns
@@ -224,14 +303,13 @@ func (r *Reviewer) Expire(ctx context.Context, age time.Duration) ([]store.HeldP
 	}
 	var done []store.HeldPush
 	for _, h := range stale {
-		err := r.decide(ctx, h, store.HeldExpired, "", "system", "", "expired without review", nil)
+		err := r.expireHold(ctx, h, "", "system", "", "expired without review")
 		if errors.Is(err, store.ErrNotFound) {
 			continue // someone resolved it since we listed it
 		}
 		if err != nil {
 			return done, err
 		}
-		r.cleanup(ctx, h)
 		done = append(done, h)
 	}
 	return done, nil

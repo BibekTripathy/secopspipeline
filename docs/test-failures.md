@@ -504,3 +504,16 @@ was changed.
   keys and asserts exactly 6 attempts are allowed. With the math.Min removed
   from Succeeded the second one fails (11 allowed); it was restored.
   The limiter code was never changed for this and no assertion was weakened.
+
+## TestShowHeldGolden (cmd/gateway/review_golden_test.go), contract change for -expire-id
+
+- Error: not observed as a run failure. The golden pins the `-show` output,
+  and `showHeld` now deliberately prints a third hint line, so the old
+  expectation would have failed with a missing
+  `expire with:   gateway review -expire-id <id> -as <you> -note "<why>"`
+  line. I updated the expectation in the same change, before running it.
+- Suspected cause: intended output change, not a regression. The new line
+  advertises `-expire-id`, the manual attributed expiry of one hold.
+- Fix: only that one line was added to each of the two expected strings
+  (p1 and p2). No other part of the golden changed and no assertion was
+  weakened. `TestShowHeldPrintsTheExpireHint` pins the line on its own.
