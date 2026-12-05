@@ -25,7 +25,10 @@ import (
 	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/authlimit"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/clientip"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/metrics"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 )
 
 // endpointRe splits a request path into a repository name and one of the
@@ -99,6 +102,11 @@ type Server struct {
 	// get 429. A zero PushesPerMinute means unlimited.
 	PushesPerMinute int
 	PushBurst       int
+	// AuthLimit, when set, backs off clients (by resolved address) that
+	// present failing credentials. Nil means no limiting.
+	AuthLimit *authlimit.Limiter
+	// Metrics, when set, counts auth-limited requests. Nil-safe.
+	Metrics *metrics.Registry
 
 	now      func() time.Time // test hook; defaults to time.Now
 	initOnce sync.Once
@@ -194,17 +202,63 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (auth.Iden
 		return auth.Identity{}, false
 	}
 
+	c := clientip.From(r)
+	var (
+		key string
+		d   authlimit.Decision
+	)
+	if s.AuthLimit != nil {
+		// Pre-charged: the attempt counts as a failure until Succeeded
+		// refunds it. The token is not checked while locked out.
+		key = authlimit.Key(c.Client)
+		d = s.AuthLimit.Attempt(key)
+		if !d.Allowed {
+			s.Metrics.ObserveAuthLimited("git", d.Scope)
+			if d.GlobalTripped {
+				s.Log.Warn("git auth rate limit tripped", append([]any{"scope", d.Scope,
+					"retry_after", d.RetryAfter.String()}, c.LogAttrs()...)...)
+			} else {
+				s.Log.Debug("git auth rate limited", append([]any{"scope", d.Scope,
+					"retry_after", d.RetryAfter.String()}, c.LogAttrs()...)...)
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(d.RetryAfterSeconds()))
+			httpError(w, http.StatusTooManyRequests, "too many failed authentication attempts; try again later")
+			return auth.Identity{}, false
+		}
+	}
+
 	id, err := s.Auth.Authenticate(r.Context(), token)
 	if err != nil {
-		s.Log.Warn("rejected push credential",
-			append(clientip.From(r).LogAttrs(), "error", err)...)
+		if s.AuthLimit != nil {
+			if isTokenRejection(err) {
+				if d.LockoutOnFailure > 0 {
+					s.Log.Warn("git auth: client locked out",
+						append([]any{"lockout", d.LockoutOnFailure.String()}, c.LogAttrs()...)...)
+				}
+			} else {
+				s.AuthLimit.Succeeded(key) // a backend fault is not the client's failure
+			}
+		}
+		s.Log.Warn("rejected push credential", append(c.LogAttrs(), "error", err)...)
 		w.Header().Set("WWW-Authenticate", `Basic realm="commit quarantine gateway"`)
 		// The reason is deliberately vague to the caller; the detail is in
 		// the gateway log.
 		httpError(w, http.StatusUnauthorized, "invalid credentials")
 		return auth.Identity{}, false
 	}
+	if s.AuthLimit != nil {
+		s.AuthLimit.Succeeded(key)
+	}
 	return id, true
+}
+
+// isTokenRejection reports whether err means the credential itself was
+// refused, as opposed to the backend failing to answer.
+func isTokenRejection(err error) bool {
+	return errors.Is(err, store.ErrNotFound) ||
+		errors.Is(err, auth.ErrTokenRevoked) ||
+		errors.Is(err, auth.ErrTokenExpired) ||
+		errors.Is(err, store.ErrUserDisabled)
 }
 
 func (s *Server) handleAdvertise(w http.ResponseWriter, r *http.Request, repo string) {

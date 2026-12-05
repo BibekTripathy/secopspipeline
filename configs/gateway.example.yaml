@@ -37,6 +37,19 @@ admin_listen: 127.0.0.1:9090
 #   trusted_proxies: ["127.0.0.1/32", "::1/128"]
 #   client_ip_header: CF-Connecting-IP   # "" means X-Forwarded-For only
 
+# Per-client-address backoff for FAILED git credentials, so the git endpoint
+# cannot be used to guess tokens. Requests without credentials (git's first,
+# unauthenticated round trip) are never counted. Developers behind one NAT
+# share an address, so the defaults are generous and the global cap is off.
+# limits:
+#   auth_failures:
+#     free_attempts: 20
+#     base_delay: 1s
+#     max_delay: 15m
+#     forget_after: 1h
+#     max_tracked_ips: 10000
+#     global_failures_per_minute: 0   # 0 disables the all-clients cap
+
 # Reclaim quarantine repositories from held pushes nobody reviews.
 hold_expiry: 168h
 

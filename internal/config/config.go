@@ -126,6 +126,19 @@ func defaultAuthLimit() AuthLimitConfig {
 	}
 }
 
+// defaultGitAuthLimit is the default for limits.auth_failures: generous,
+// because one NAT address may front a whole team, and with no global cap.
+func defaultGitAuthLimit() AuthLimitConfig {
+	return AuthLimitConfig{
+		FreeAttempts:    20,
+		BaseDelay:       time.Second,
+		MaxDelay:        15 * time.Minute,
+		ForgetAfter:     time.Hour,
+		MaxTracked:      10000,
+		GlobalPerMinute: 0,
+	}
+}
+
 // AuditConfig tunes the audit log.
 type AuditConfig struct {
 	// AnchorInterval is how often serve publishes the audit log's head
@@ -146,6 +159,10 @@ type LimitsConfig struct {
 	// PushBurst is how many pushes a user may make back to back before the
 	// rate limit applies. Zero means the same as PushesPerMinute.
 	PushBurst int `yaml:"push_burst"`
+	// AuthFailures rate-limits FAILED git credentials per client address,
+	// with exponential backoff. Many developers can share one NAT address,
+	// so the defaults are generous and the global cap is off.
+	AuthFailures AuthLimitConfig `yaml:"auth_failures"`
 }
 
 // ScanConfig tunes the scanning stage.
@@ -313,6 +330,7 @@ func Default() *Config {
 			LoginLimit: defaultAuthLimit(),
 		},
 		Server: ServerConfig{ClientIPHeader: "CF-Connecting-IP"},
+		Limits: LimitsConfig{AuthFailures: defaultGitAuthLimit()},
 	}
 }
 
@@ -376,6 +394,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Limits.PushesPerMinute < 0 || c.Limits.PushBurst < 0 {
 		return fmt.Errorf("limits.pushes_per_minute and limits.push_burst must not be negative")
+	}
+	if err := c.Limits.AuthFailures.Limiter().Validate(); err != nil {
+		return fmt.Errorf("limits.auth_failures: %w", err)
 	}
 	if c.Audit.AnchorInterval < 0 {
 		return fmt.Errorf("audit.anchor_interval must not be negative")

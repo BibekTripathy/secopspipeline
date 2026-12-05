@@ -290,3 +290,44 @@ func TestDashboardLoginLimitInvalid(t *testing.T) {
 		t.Errorf("Validate = %v, want dashboard.login_limit: free_attempts error", err)
 	}
 }
+
+func TestGitAuthFailuresDefaults(t *testing.T) {
+	got := Default().Limits.AuthFailures
+	want := AuthLimitConfig{
+		FreeAttempts: 20, BaseDelay: time.Second, MaxDelay: 15 * time.Minute,
+		ForgetAfter: time.Hour, MaxTracked: 10000, GlobalPerMinute: 0,
+	}
+	if got != want {
+		t.Errorf("limits.auth_failures defaults = %+v, want %+v", got, want)
+	}
+	if err := Default().Validate(); err != nil {
+		t.Errorf("default config invalid: %v", err)
+	}
+}
+
+func TestGitAuthFailuresYAMLOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	yml := "limits:\n  auth_failures:\n    free_attempts: 3\n    base_delay: 2s\n    max_delay: 2m\n" +
+		"    forget_after: 10m\n    max_tracked_ips: 77\n    global_failures_per_minute: 9\n"
+	if err := os.WriteFile(path, []byte(yml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := AuthLimitConfig{FreeAttempts: 3, BaseDelay: 2 * time.Second, MaxDelay: 2 * time.Minute,
+		ForgetAfter: 10 * time.Minute, MaxTracked: 77, GlobalPerMinute: 9}
+	if cfg.Limits.AuthFailures != want {
+		t.Errorf("auth_failures = %+v, want %+v", cfg.Limits.AuthFailures, want)
+	}
+}
+
+func TestGitAuthFailuresInvalid(t *testing.T) {
+	c := Default()
+	c.Limits.AuthFailures.FreeAttempts = 0
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "limits.auth_failures: free_attempts") {
+		t.Errorf("Validate = %v, want limits.auth_failures: free_attempts error", err)
+	}
+}

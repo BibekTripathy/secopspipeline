@@ -517,3 +517,19 @@ was changed.
 - Fix: only that one line was added to each of the two expected strings
   (p1 and p2). No other part of the golden changed and no assertion was
   weakened. `TestShowHeldPrintsTheExpireHint` pins the line on its own.
+
+## TestAuthLimitSuccessRefunds (internal/transport/githttp/authlimit_test.go), first run
+
+- Error: `authlimit_test.go:168: round 2 good: code 429, want 200`.
+- Suspected cause: the new test itself was wrong, not the implementation. It
+  alternated bad and good tokens ten times and expected every request to
+  pass, but `Limiter.Succeeded` only refunds the charge of the successful
+  attempt and deliberately does not forgive earlier failures (so a valid
+  login cannot be used to reset backoff between guesses). The bad tokens
+  therefore accumulated and locked the address after free_attempts failures,
+  which is the required behaviour.
+- Fix: the test was rewritten to assert the real contract: any number of
+  valid requests is never limited, and interleaving a success between
+  failures does not let more than free_attempts failures through (third
+  failure 401, fourth 429). The limiter and server code were not changed for
+  this and no existing test was touched.

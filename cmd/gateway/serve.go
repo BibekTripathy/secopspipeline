@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/audit"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/authlimit"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/baseline"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/dashboard"
@@ -195,6 +196,10 @@ func runServe(args []string) error {
 		}
 	}()
 
+	gitAuthLimit, err := authlimit.New(cfg.Limits.AuthFailures.Limiter(), authlimit.WithClock(time.Now))
+	if err != nil {
+		return fmt.Errorf("limits.auth_failures: %w", err)
+	}
 	gitSrv := &githttp.Server{
 		Auth:         db,
 		Pushes:       g,
@@ -205,6 +210,8 @@ func runServe(args []string) error {
 		MaxConcurrentPushes: cfg.Limits.MaxConcurrentPushes,
 		PushesPerMinute:     cfg.Limits.PushesPerMinute,
 		PushBurst:           cfg.Limits.PushBurst,
+		AuthLimit:           gitAuthLimit,
+		Metrics:             reg,
 	}
 	// Operational endpoints live on their own listener: /metrics
 	// describes the organisation's security posture and is not
