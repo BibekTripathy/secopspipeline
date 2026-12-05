@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BibekTripathy/SecOpsPipeline/internal/authlimit"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/clientip"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/quarantine"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/verify"
@@ -79,6 +80,50 @@ type DashboardConfig struct {
 	// so the same-origin check compares against what the browser sends rather
 	// than the proxy's internal address. Empty means "the request's own".
 	Origin string `yaml:"origin"`
+	// LoginLimit rate-limits failed dashboard logins per client address, with
+	// a global cap.
+	LoginLimit AuthLimitConfig `yaml:"login_limit"`
+}
+
+// AuthLimitConfig tunes the failed-credential limiter (see package
+// authlimit). It is reusable by every listener that checks credentials.
+type AuthLimitConfig struct {
+	// FreeAttempts is how many failures a client may make before backoff.
+	FreeAttempts int `yaml:"free_attempts"`
+	// BaseDelay is the first lockout; it doubles per further failure.
+	BaseDelay time.Duration `yaml:"base_delay"`
+	// MaxDelay caps one lockout.
+	MaxDelay time.Duration `yaml:"max_delay"`
+	// ForgetAfter is the idle time after which a client starts fresh.
+	ForgetAfter time.Duration `yaml:"forget_after"`
+	// MaxTracked bounds how many client addresses are remembered.
+	MaxTracked int `yaml:"max_tracked_ips"`
+	// GlobalPerMinute caps failures per minute across all clients; 0 disables.
+	GlobalPerMinute int `yaml:"global_failures_per_minute"`
+}
+
+// Limiter converts the settings to an authlimit.Config.
+func (a AuthLimitConfig) Limiter() authlimit.Config {
+	return authlimit.Config{
+		FreeAttempts:    a.FreeAttempts,
+		BaseDelay:       a.BaseDelay,
+		MaxDelay:        a.MaxDelay,
+		ForgetAfter:     a.ForgetAfter,
+		MaxTracked:      a.MaxTracked,
+		GlobalPerMinute: a.GlobalPerMinute,
+	}
+}
+
+// defaultAuthLimit is the default for dashboard.login_limit.
+func defaultAuthLimit() AuthLimitConfig {
+	return AuthLimitConfig{
+		FreeAttempts:    5,
+		BaseDelay:       time.Second,
+		MaxDelay:        15 * time.Minute,
+		ForgetAfter:     time.Hour,
+		MaxTracked:      10000,
+		GlobalPerMinute: 30,
+	}
 }
 
 // AuditConfig tunes the audit log.
@@ -265,6 +310,7 @@ func Default() *Config {
 		Dashboard: DashboardConfig{
 			Enabled:    true,
 			SessionTTL: 8 * time.Hour,
+			LoginLimit: defaultAuthLimit(),
 		},
 		Server: ServerConfig{ClientIPHeader: "CF-Connecting-IP"},
 	}
@@ -342,6 +388,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Dashboard.SessionTTL <= 0 {
 		return fmt.Errorf("dashboard.session_ttl must be positive")
+	}
+	if err := c.Dashboard.LoginLimit.Limiter().Validate(); err != nil {
+		return fmt.Errorf("dashboard.login_limit: %w", err)
 	}
 	if err := validateOrigin(c.Dashboard.Origin); err != nil {
 		return fmt.Errorf("dashboard.origin: %w", err)

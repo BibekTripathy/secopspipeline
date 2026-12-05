@@ -33,6 +33,8 @@ type Registry struct {
 	forwards      map[string]uint64 // result -> count
 	heldPending   func() int
 	forwardQueue  func() int
+	loginFailures map[string]uint64 // reason -> count
+	authLimited   map[string]uint64 // listener|scope -> count
 
 	scanCounts  []uint64
 	scanSum     float64
@@ -49,6 +51,8 @@ func New() *Registry {
 		skipped:       seedSkipped(),
 		forwards:      map[string]uint64{"ok": 0, "failed": 0, "abandoned": 0},
 		scannerTime:   map[string]float64{},
+		loginFailures: map[string]uint64{"invalid_token": 0, "missing_scope": 0},
+		authLimited:   seedAuthLimited(),
 		scanCounts:    make([]uint64, len(Buckets)+1),
 		startedAt:     time.Now(),
 	}
@@ -160,6 +164,39 @@ func (r *Registry) ObserveSkipped(scanner, reason string) {
 	r.skipped[scanner+"|"+reason]++
 }
 
+func seedAuthLimited() map[string]uint64 {
+	m := map[string]uint64{}
+	for _, l := range []string{"dashboard", "git"} {
+		for _, sc := range []string{"ip", "global"} {
+			m[l+"|"+sc] = 0
+		}
+	}
+	return m
+}
+
+// ObserveLoginFailure records one refused dashboard login. reason is a fixed
+// label ("invalid_token", "missing_scope"), never anything the client sent.
+func (r *Registry) ObserveLoginFailure(reason string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.loginFailures[reason]++
+}
+
+// ObserveAuthLimited records one request refused by an auth rate limiter.
+// listener is "dashboard" or "git" and scope is "ip" or "global"; an address
+// is never a label.
+func (r *Registry) ObserveAuthLimited(listener, scope string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.authLimited[listener+"|"+scope]++
+}
+
 // ObserveForward records the outcome of forwarding one ref upstream:
 // "ok", "failed" (will be retried) or "abandoned" (will not).
 func (r *Registry) ObserveForward(result string) {
@@ -241,6 +278,17 @@ func (r *Registry) Render() string {
 	writeHeader(&b, "secops_forward_total", "counter", "Refs forwarded upstream, by outcome.")
 	for _, result := range sortedKeys(r.forwards) {
 		fmt.Fprintf(&b, "secops_forward_total{result=%q} %d\n", result, r.forwards[result])
+	}
+
+	writeHeader(&b, "gateway_dashboard_login_failures_total", "counter", "Refused dashboard logins, by reason.")
+	for _, reason := range sortedKeys(r.loginFailures) {
+		fmt.Fprintf(&b, "gateway_dashboard_login_failures_total{reason=%q} %d\n", reason, r.loginFailures[reason])
+	}
+
+	writeHeader(&b, "gateway_auth_rate_limited_total", "counter", "Requests refused by the failed-auth rate limiter, by listener and scope.")
+	for _, key := range sortedKeys(r.authLimited) {
+		listener, scope, _ := strings.Cut(key, "|")
+		fmt.Fprintf(&b, "gateway_auth_rate_limited_total{listener=%q,scope=%q} %d\n", listener, scope, r.authLimited[key])
 	}
 
 	if r.heldPending != nil {

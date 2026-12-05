@@ -65,7 +65,7 @@ func mountDashboard(mux *http.ServeMux, adminListen string, cfg config.Dashboard
 	if !mount {
 		return nil
 	}
-	srv, err := dashboard.New(dashboard.Options{Auth: db, Log: log, Config: cfg, Data: data})
+	srv, err := dashboard.New(dashboard.Options{Auth: db, Log: log, Config: cfg, Data: data, Metrics: data.Metrics})
 	if err != nil {
 		return err
 	}

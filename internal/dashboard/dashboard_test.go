@@ -69,6 +69,9 @@ func newFixtureWith(t *testing.T, cfg config.DashboardConfig, mutate func(*Optio
 		Log:    slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Config: cfg,
 		Now:    f.now,
+		// Keep the failed-login floor from slowing every test; the floor
+		// itself is tested in login_limit_test.go.
+		FailureFloor: time.Millisecond,
 	}
 	if mutate != nil {
 		mutate(&opts)

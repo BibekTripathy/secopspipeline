@@ -10,6 +10,7 @@
 package dashboard
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/authlimit"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/metrics"
@@ -35,11 +37,23 @@ type Authenticator interface {
 
 // Options configures a Server. Auth is required; the rest have defaults.
 type Options struct {
-	Auth   Authenticator
-	Log    *slog.Logger
+	Auth Authenticator
+	Log  *slog.Logger
+	// Config is the dashboard configuration. A zero Config.LoginLimit means
+	// "use the defaults" (config.Default().Dashboard.LoginLimit), so callers
+	// that only set SessionTTL still get a working, bounded login limiter.
 	Config config.DashboardConfig
-	// Now is the clock; tests replace it to expire sessions.
+	// Now is the clock; tests replace it to expire sessions. It is also the
+	// login limiter's clock.
 	Now func() time.Time
+	// Metrics receives login failure and rate-limit counters. Optional; nil
+	// records nothing.
+	Metrics *metrics.Registry
+	// FailureFloor is the minimum time a failed login takes to answer, so a
+	// rejection cannot be told apart by timing. Zero means 250ms.
+	FailureFloor time.Duration
+	// sleep waits for d or until ctx is done; tests replace it.
+	sleep func(ctx context.Context, d time.Duration)
 	// Data feeds the JSON data endpoints. The zero value serves only login
 	// and the SPA (used by the session tests).
 	Data Data
@@ -88,6 +102,26 @@ type Server struct {
 	data     Data
 	audit    auditCache
 	guard    *guard
+	limiter  *authlimit.Limiter
+	metrics  *metrics.Registry
+	floor    time.Duration
+	sleep    func(ctx context.Context, d time.Duration)
+}
+
+// defaultFailureFloor is the failed-login floor when Options.FailureFloor is 0.
+const defaultFailureFloor = 250 * time.Millisecond
+
+// sleepCtx waits for d or until ctx is cancelled.
+func sleepCtx(ctx context.Context, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
 }
 
 // New builds a Server. It fails only if the embedded SPA is missing, which
@@ -126,6 +160,24 @@ func New(opts Options) (*Server, error) {
 	}
 	if s.now == nil {
 		s.now = time.Now
+	}
+
+	s.metrics = opts.Metrics
+	s.floor = opts.FailureFloor
+	if s.floor <= 0 {
+		s.floor = defaultFailureFloor
+	}
+	s.sleep = opts.sleep
+	if s.sleep == nil {
+		s.sleep = sleepCtx
+	}
+	limit := opts.Config.LoginLimit
+	if limit == (config.AuthLimitConfig{}) {
+		limit = config.Default().Dashboard.LoginLimit
+	}
+	s.limiter, err = authlimit.New(limit.Limiter(), authlimit.WithClock(s.now))
+	if err != nil {
+		return nil, fmt.Errorf("dashboard: login_limit: %w", err)
 	}
 
 	s.guard = newGuard(s.log)

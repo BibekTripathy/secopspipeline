@@ -37,7 +37,14 @@ export default function Login() {
     } catch (err) {
       if (err instanceof ApiError && err.status === 403) setError('This token lacks the review scope.')
       else if (err instanceof ApiError && err.status === 401) setError('Invalid, expired or revoked token.')
-      else setError(err instanceof ApiError ? err.message : 'Sign-in failed.')
+      else if (err instanceof ApiError && err.status === 429) {
+        const n = err.retryAfter
+        setError(
+          n === undefined
+            ? 'Too many sign-in attempts. Try again later.'
+            : `Too many sign-in attempts. Try again in ${n} ${n === 1 ? 'second' : 'seconds'}.`,
+        )
+      } else setError(err instanceof ApiError ? err.message : 'Sign-in failed.')
       setBusy(false)
       el.focus()
     }

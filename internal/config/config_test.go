@@ -248,3 +248,45 @@ func TestLoadServerBlock(t *testing.T) {
 		t.Errorf("Load bad header error = %v", err)
 	}
 }
+
+func TestDashboardLoginLimitDefaults(t *testing.T) {
+	got := Default().Dashboard.LoginLimit
+	want := AuthLimitConfig{
+		FreeAttempts: 5, BaseDelay: time.Second, MaxDelay: 15 * time.Minute,
+		ForgetAfter: time.Hour, MaxTracked: 10000, GlobalPerMinute: 30,
+	}
+	if got != want {
+		t.Errorf("login_limit defaults = %+v, want %+v", got, want)
+	}
+	if lc := got.Limiter(); lc.FreeAttempts != 5 || lc.MaxTracked != 10000 || lc.GlobalPerMinute != 30 ||
+		lc.BaseDelay != time.Second || lc.MaxDelay != 15*time.Minute || lc.ForgetAfter != time.Hour {
+		t.Errorf("Limiter() = %+v", lc)
+	}
+}
+
+func TestDashboardLoginLimitYAMLOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	yml := "dashboard:\n  login_limit:\n    free_attempts: 2\n    base_delay: 5s\n    max_delay: 1m\n" +
+		"    forget_after: 2m\n    max_tracked_ips: 50\n    global_failures_per_minute: 0\n"
+	if err := os.WriteFile(path, []byte(yml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := AuthLimitConfig{FreeAttempts: 2, BaseDelay: 5 * time.Second, MaxDelay: time.Minute,
+		ForgetAfter: 2 * time.Minute, MaxTracked: 50, GlobalPerMinute: 0}
+	if cfg.Dashboard.LoginLimit != want {
+		t.Errorf("login_limit = %+v, want %+v", cfg.Dashboard.LoginLimit, want)
+	}
+}
+
+func TestDashboardLoginLimitInvalid(t *testing.T) {
+	c := Default()
+	c.Dashboard.LoginLimit.FreeAttempts = 0
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "dashboard.login_limit: free_attempts") {
+		t.Errorf("Validate = %v, want dashboard.login_limit: free_attempts error", err)
+	}
+}

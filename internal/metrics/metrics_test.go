@@ -185,3 +185,42 @@ func TestSnapshotCopiesVerdictCounts(t *testing.T) {
 		t.Errorf("registry changed through a snapshot: %v", again.Verdicts)
 	}
 }
+
+func TestAuthLimitMetricsSeededAndCounted(t *testing.T) {
+	r := New()
+	out := r.Render()
+	for _, want := range []string{
+		"# HELP gateway_dashboard_login_failures_total",
+		"# TYPE gateway_dashboard_login_failures_total counter",
+		`gateway_dashboard_login_failures_total{reason="invalid_token"} 0`,
+		`gateway_dashboard_login_failures_total{reason="missing_scope"} 0`,
+		"# TYPE gateway_auth_rate_limited_total counter",
+		`gateway_auth_rate_limited_total{listener="dashboard",scope="ip"} 0`,
+		`gateway_auth_rate_limited_total{listener="dashboard",scope="global"} 0`,
+		`gateway_auth_rate_limited_total{listener="git",scope="ip"} 0`,
+		`gateway_auth_rate_limited_total{listener="git",scope="global"} 0`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing seeded line %q in:\n%s", want, out)
+		}
+	}
+
+	r.ObserveLoginFailure("invalid_token")
+	r.ObserveLoginFailure("invalid_token")
+	r.ObserveLoginFailure("missing_scope")
+	r.ObserveAuthLimited("dashboard", "ip")
+	r.ObserveAuthLimited("git", "global")
+	r.ObserveAuthLimited("git", "global")
+	out = r.Render()
+	for _, want := range []string{
+		`gateway_dashboard_login_failures_total{reason="invalid_token"} 2`,
+		`gateway_dashboard_login_failures_total{reason="missing_scope"} 1`,
+		`gateway_auth_rate_limited_total{listener="dashboard",scope="ip"} 1`,
+		`gateway_auth_rate_limited_total{listener="git",scope="global"} 2`,
+		`gateway_auth_rate_limited_total{listener="dashboard",scope="global"} 0`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}

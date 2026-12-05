@@ -7,10 +7,12 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/authlimit"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/clientip"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 )
@@ -92,6 +94,7 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 // is no session yet) but still requires a same-origin Origin and a JSON body,
 // which keeps a cross-site form from logging a victim in as the attacker.
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	start := s.now()
 	client := clientip.From(r).LogAttrs()
 	if !s.sameOrigin(r) {
 		s.log.Warn("dashboard login refused", append([]any{"reason", "bad_origin"}, client...)...)
@@ -121,24 +124,49 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Pre-charged: the attempt counts as a failure until Succeeded refunds it.
+	key := authlimit.Key(clientip.From(r).Client)
+	d := s.limiter.Attempt(key)
+	if !d.Allowed {
+		s.metrics.ObserveAuthLimited("dashboard", d.Scope)
+		if d.GlobalTripped {
+			s.log.Warn("dashboard login rate limit tripped", append([]any{"scope", d.Scope,
+				"retry_after", d.RetryAfter.String()}, client...)...)
+		} else {
+			s.log.Debug("dashboard login rate limited", append([]any{"scope", d.Scope,
+				"retry_after", d.RetryAfter.String()}, client...)...)
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(d.RetryAfterSeconds()))
+		writeCodedError(w, http.StatusTooManyRequests, "too many sign-in attempts; try again later", codeRateLimited)
+		return
+	}
+
 	id, err := s.auth.Authenticate(r.Context(), body.Token)
 	if err != nil {
 		if isTokenRejection(err) {
+			s.metrics.ObserveLoginFailure("invalid_token")
 			s.log.Warn("dashboard login refused", append([]any{"reason", "invalid_token"}, client...)...)
+			s.noteLockout(d, client)
+			s.waitFloor(r.Context(), start)
 			writeError(w, http.StatusUnauthorized, "invalid, expired or revoked token")
 			return
 		}
+		s.limiter.Succeeded(key) // a backend fault is not the client's failure
 		s.log.Error("dashboard login: authentication backend failed", append([]any{"error", err}, client...)...)
 		writeError(w, http.StatusInternalServerError, "login is temporarily unavailable")
 		return
 	}
 	// HasScope treats admin as implying every scope.
 	if !id.HasScope(auth.ScopeReview) {
+		s.metrics.ObserveLoginFailure("missing_scope")
 		s.log.Warn("dashboard login refused", append([]any{"reason", "missing_review_scope",
 			"user", id.User.Username, "token_id", id.TokenID}, client...)...)
+		s.noteLockout(d, client)
+		s.waitFloor(r.Context(), start)
 		writeError(w, http.StatusForbidden, "this token lacks the review scope")
 		return
 	}
+	s.limiter.Succeeded(key)
 
 	csrf, err := randomString(32)
 	if err != nil {
@@ -170,6 +198,26 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.setSessionCookie(w, r, sid, sess.expires)
 	s.log.Info("dashboard login", append([]any{"user", sess.username, "token_id", sess.tokenID}, client...)...)
 	writeJSON(w, http.StatusOK, viewOf(*sess))
+}
+
+// codeRateLimited is the "code" of a 429 from the login limiter.
+const codeRateLimited = "rate_limited"
+
+// noteLockout logs, once per lockout, that this failure put the client into a
+// lockout. d is the limiter decision for the failed attempt.
+func (s *Server) noteLockout(d authlimit.Decision, client []any) {
+	if d.LockoutOnFailure > 0 {
+		s.log.Warn("dashboard login: client locked out",
+			append([]any{"lockout", d.LockoutOnFailure.String()}, client...)...)
+	}
+}
+
+// waitFloor delays a failed login until start+floor so every rejection takes
+// at least the same time. It returns early if the request is cancelled.
+func (s *Server) waitFloor(ctx context.Context, start time.Time) {
+	if d := start.Add(s.floor).Sub(s.now()); d > 0 {
+		s.sleep(ctx, d)
+	}
 }
 
 // isTokenRejection separates "this credential is not acceptable" (401) from a

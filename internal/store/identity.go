@@ -75,12 +75,17 @@ func (db *DB) CreateToken(ctx context.Context, t auth.Token) error {
 // disabled.
 //
 // It returns the same ErrNotFound for an unknown token as for a malformed
-// one, so a caller cannot use the error to probe which tokens exist.
+// one, so a caller cannot use the error to probe which tokens exist. For the
+// same reason the cost is the same too: a malformed secret still has its
+// digest computed and the same indexed lookup run, and only then is
+// ErrNotFound returned regardless of the query result. Malformed, unknown and
+// existing-but-invalid tokens all cost one digest and one indexed query.
 func (db *DB) Authenticate(ctx context.Context, secret string) (auth.Identity, error) {
-	if _, err := auth.ParseSecret(secret); err != nil {
+	_, parseErr := auth.ParseSecret(secret)
+	id, err := db.lookupIdentity(ctx, "t.digest", auth.Digest(secret))
+	if parseErr != nil {
 		return auth.Identity{}, ErrNotFound
 	}
-	id, err := db.lookupIdentity(ctx, "t.digest", auth.Digest(secret))
 	if err != nil {
 		return auth.Identity{}, err
 	}

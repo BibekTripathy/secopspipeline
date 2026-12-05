@@ -11,11 +11,14 @@ export class ApiError extends Error {
   status: number
   /** Machine-readable error code from the server, when it sends one. */
   code: string | undefined
-  constructor(status: number, message: string, code?: string) {
+  /** Seconds from a Retry-After header (429 responses), when present. */
+  retryAfter: number | undefined
+  constructor(status: number, message: string, code?: string, retryAfter?: number) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.retryAfter = retryAfter
   }
 }
 
@@ -57,7 +60,8 @@ async function request<T>(path: string, { method = 'GET', body, csrf }: Opts = {
         : `Request failed (HTTP ${res.status})`
     const code =
       data && typeof data === 'object' && 'code' in data && typeof data.code === 'string' ? data.code : undefined
-    throw new ApiError(res.status, msg, code)
+    const ra = Number.parseInt(res.headers.get('Retry-After') ?? '', 10)
+    throw new ApiError(res.status, msg, code, Number.isFinite(ra) && ra > 0 ? ra : undefined)
   }
   return data as T
 }
