@@ -30,6 +30,7 @@ func main() {
 		"review": runReview,
 		"retry":  runRetry,
 		"scan":   runScan,
+		"demo":   runDemo,
 	}
 
 	if len(os.Args) < 2 {
@@ -62,6 +63,7 @@ commands:
   review    list and resolve pushes held for approval
   retry     retry released pushes the upstream has not accepted yet
   scan      scan local files with the same rules a push gets
+  demo      public demo mode maintenance (demo reset)
   hook      internal: pre-receive hook mode
 
 run "gateway <command> -h" for a command's flags

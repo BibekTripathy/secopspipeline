@@ -226,3 +226,39 @@ func TestApproveHeldPushQueuesTheForwardAtomically(t *testing.T) {
 		t.Errorf("approved hold has no forward row: %v", err)
 	}
 }
+
+func TestWipeDemo(t *testing.T) {
+	db, ctx := testDB(t)
+	u, tok := userWithToken(t, db, ctx, auth.ScopePush)
+	heldFixture(t, db, ctx, "h1")
+	heldFixture(t, db, ctx, "h2")
+	if err := db.CreateForward(ctx, PendingForward{
+		PushID: "f1", Repo: "acme/api", QuarantinePath: "/tmp/q/f1",
+		Refs: []ForwardRef{{Ref: "refs/heads/main", NewRev: "bbb"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	holds, fwds, err := db.WipeDemo(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holds != 2 || fwds != 1 {
+		t.Errorf("WipeDemo = %d holds, %d forwards; want 2, 1", holds, fwds)
+	}
+	if hs, err := db.ListHeldPushes(ctx, ""); err != nil || len(hs) != 0 {
+		t.Errorf("held pushes left: %d, %v", len(hs), err)
+	}
+	if fs, err := db.ListForwards(ctx, ""); err != nil || len(fs) != 0 {
+		t.Errorf("forwards left: %d, %v", len(fs), err)
+	}
+	if _, err := db.UserByUsername(ctx, u.Username); err != nil {
+		t.Errorf("user gone: %v", err)
+	}
+	if _, err := db.Authenticate(ctx, tok); err != nil {
+		t.Errorf("token no longer authenticates: %v", err)
+	}
+	if h, f, err := db.WipeDemo(ctx); err != nil || h != 0 || f != 0 {
+		t.Errorf("second WipeDemo = %d, %d, %v", h, f, err)
+	}
+}

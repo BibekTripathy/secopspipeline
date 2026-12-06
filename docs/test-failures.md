@@ -566,3 +566,15 @@ was changed.
   which rejects any path.
 - Fix: validateDemo strips one trailing "/" before validateOrigin; any real
   path, query or userinfo is still refused. No assertion was weakened.
+
+## TestResetEndToEnd (internal/demo/reset_test.go), first run
+
+- Error: `reasons = [... "next reset: 2026-05-01T08:00:00Z"], want [... "next reset: 2026-05-01T12:00:00Z"]`.
+- Suspected cause: the test was wrong, not Reset. The test config came from
+  `cfgFor`, which sets `reset_interval` to 1h, and the expectation was
+  written for a 6h interval. With now = 07:00 UTC and a 1h interval the next
+  reset is 08:00, which is what Reset recorded (NextReset itself is covered by
+  TestNextReset).
+- Fix: the test now sets `cfg.Demo.ResetInterval = 6 * time.Hour` so the
+  12:00 expectation describes the configuration under test. The assertion
+  itself was not changed or loosened.

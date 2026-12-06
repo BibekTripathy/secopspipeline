@@ -301,3 +301,28 @@ func scanHeldFrom(s scanner) (HeldPush, error) {
 	}
 	return h, nil
 }
+
+// WipeDemo deletes every held push and every queued forward in one
+// transaction and returns how many rows of each went. Users and tokens are
+// left alone. It exists for the demo reset and must never run elsewhere.
+func (db *DB) WipeDemo(ctx context.Context) (holds, forwards int, err error) {
+	tx, err := db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("wipe demo: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM pending_forwards`)
+	if err != nil {
+		return 0, 0, fmt.Errorf("wipe demo: forwards: %w", err)
+	}
+	f, _ := res.RowsAffected()
+	res, err = tx.ExecContext(ctx, `DELETE FROM held_pushes`)
+	if err != nil {
+		return 0, 0, fmt.Errorf("wipe demo: holds: %w", err)
+	}
+	h, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("wipe demo: %w", err)
+	}
+	return int(h), int(f), nil
+}

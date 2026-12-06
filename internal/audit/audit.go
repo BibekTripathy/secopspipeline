@@ -222,24 +222,34 @@ func (l *Log) Append(e Entry) (Entry, error) {
 	if err != nil {
 		return e, err
 	}
-	if e.Time.IsZero() {
-		e.Time = time.Now().UTC()
-	}
-	e.PrevHash = prev
-	e.Hash = ""
-	e.Hash = hashEntry(e)
-
-	line, err := json.Marshal(e)
+	e, line, err := seal(e, prev)
 	if err != nil {
-		return e, fmt.Errorf("marshal audit entry: %w", err)
+		return e, err
 	}
-	if _, err := l.f.Write(append(line, '\n')); err != nil {
+	if _, err := l.f.Write(line); err != nil {
 		return e, fmt.Errorf("write audit entry: %w", err)
 	}
 	if err := l.f.Sync(); err != nil {
 		return e, fmt.Errorf("sync audit log: %w", err)
 	}
 	return e, nil
+}
+
+// seal chains e from prev: it defaults a zero Time to now (UTC), sets PrevHash
+// and Hash, and returns the entry with its encoded line (newline included).
+// Append and RestartChain both use it so the encoding cannot drift.
+func seal(e Entry, prev string) (Entry, []byte, error) {
+	if e.Time.IsZero() {
+		e.Time = time.Now().UTC()
+	}
+	e.PrevHash = prev
+	e.Hash = ""
+	e.Hash = hashEntry(e)
+	line, err := json.Marshal(e)
+	if err != nil {
+		return e, nil, fmt.Errorf("marshal audit entry: %w", err)
+	}
+	return e, append(line, '\n'), nil
 }
 
 func (l *Log) Close() error {
