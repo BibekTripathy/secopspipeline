@@ -251,6 +251,13 @@ func runServe(args []string) error {
 	if dr != nil {
 		// Visitor limiter keys are salted hashes: forget them with the salt.
 		dr.Watcher.OnReset(func(string) { gitSrv.ResetDemoLimits() })
+		// The public pages exist in demo mode only, on this listener only; the
+		// admin listener is untouched.
+		if err := dr.mountPublic(gitSrv, &gateway.Reviewer{
+			Config: cfg, DB: db, Audit: auditLog, Outbox: g.Outbox(), Gate: dr.Gate(),
+		}); err != nil {
+			return err
+		}
 	}
 	// Operational endpoints live on their own listener: /metrics
 	// describes the organisation's security posture and is not

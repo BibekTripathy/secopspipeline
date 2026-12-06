@@ -1,0 +1,22 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} - SecOps Pipeline demo</title>
+<link rel="stylesheet" href="/static/demo.css">
+</head>
+<body>
+<div class="banner">Public demo. Everything here is wiped every {{.Interval}}; next reset at {{.NextReset}}</div>
+<nav>
+<a href="/">Try it</a>
+<a href="/demo/holds">Held pushes</a>
+<a href="/demo/upstream">Upstream</a>
+</nav>
+<main>
+{{end}}
+{{define "foot"}}</main>
+<footer>This is a public demo of a commit quarantine gateway. Do not push anything real.</footer>
+</body>
+</html>
+{{end}}

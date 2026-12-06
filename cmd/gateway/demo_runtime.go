@@ -14,6 +14,7 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/clientip"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/demo"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/demo/web"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/hook"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
@@ -229,4 +230,31 @@ func (r *demoRuntime) GitAccess(scanMaxPushBytes int64) *githttp.DemoAccess {
 		PushesPerMinute: caps.PushesPerIPPerMinute,
 		PushBurst:       caps.PushBurst,
 	}
+}
+
+// mountPublic puts the public demo pages on the git listener's server (its
+// Public handler) and ties their per-epoch state (CSRF key, decision limiter)
+// to the watcher, so a reset invalidates forms issued before it. Register it
+// before the watcher starts. rev decides holds: the same Reviewer, over the
+// same audit log and outbox, as the dashboard and `gateway review`. It does
+// nothing in normal mode (r nil), where Public stays nil and every non-git path
+// on the public listener is a 404.
+func (r *demoRuntime) mountPublic(srv *githttp.Server, rev web.Decider) error {
+	if r == nil {
+		return nil
+	}
+	pages, err := web.New(web.Options{
+		Config:        r.cfg,
+		DB:            r.db,
+		Reviewer:      rev,
+		VisitorUserID: r.visitor.ID,
+		Log:           r.log,
+		Now:           r.now,
+	})
+	if err != nil {
+		return err
+	}
+	srv.Public = pages
+	r.Watcher.OnReset(func(string) { pages.Reset() })
+	return nil
 }

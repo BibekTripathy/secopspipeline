@@ -1,0 +1,27 @@
+{{template "head" .}}
+<h1>Held pushes</h1>
+<p class="muted">Pushes into the demo repositories that the policy parked for a decision, newest first. Anyone may approve or reject a pending one, with a note.</p>
+{{if .Rows}}
+<table>
+<thead><tr><th>Push</th><th>Repo</th><th>Ref</th><th>State</th><th>Age</th><th>Findings</th></tr></thead>
+<tbody>
+{{range .Rows}}
+{{if .Withheld}}
+<tr><td><a href="/demo/holds/{{.ID}}">{{.ID}}</a></td><td colspan="5" class="muted">withheld: this row matched a credential rule and is not shown</td></tr>
+{{else}}
+<tr>
+<td><a href="/demo/holds/{{.ID}}" class="mono">{{.ID}}</a></td>
+<td>{{.Repo}}</td>
+<td class="mono">{{.Ref}}</td>
+<td class="state-{{.State}}">{{.State}}</td>
+<td>{{.Age}}</td>
+<td>{{.Findings}}</td>
+</tr>
+{{end}}
+{{end}}
+</tbody>
+</table>
+{{else}}
+<p>No pushes have been held yet. <a href="/">Push the second example</a> to create one.</p>
+{{end}}
+{{template "foot" .}}

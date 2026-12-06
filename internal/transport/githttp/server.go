@@ -133,6 +133,10 @@ type Server struct {
 	// Demo, when set (demo mode only), lets requests without credentials push
 	// to demo repositories. Nil in normal mode.
 	Demo *DemoAccess
+	// Public, when set (demo mode only), receives every request whose path is
+	// not one of the git endpoints, instead of a 404. Git endpoints are never
+	// routed to it. Nil in normal mode, which keeps the 404.
+	Public http.Handler
 
 	now         func() time.Time // test hook; defaults to time.Now
 	initOnce    sync.Once
@@ -173,6 +177,10 @@ func (s *Server) ResetDemoLimits() {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m := endpointRe.FindStringSubmatch(r.URL.Path)
 	if m == nil {
+		if s.Public != nil {
+			s.Public.ServeHTTP(w, r)
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}

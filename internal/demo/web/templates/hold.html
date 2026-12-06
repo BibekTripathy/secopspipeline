@@ -1,0 +1,44 @@
+{{template "head" .}}
+<h1>Held push <span class="mono">{{.Hold.ID}}</span></h1>
+{{if .Message}}<div class="card error" role="alert">{{.Message}}</div>{{end}}
+<div class="card">
+<p>Repo: <strong>{{.Hold.Repo}}</strong><br>
+Ref: <span class="mono">{{.Hold.Ref}}</span><br>
+Commit: <span class="mono">{{.Hold.OldRev}} &rarr; {{.Hold.NewRev}}</span><br>
+State: <span class="state-{{.Hold.State}}">{{.Hold.State}}</span><br>
+Held for: {{.Hold.Age}}</p>
+{{if .Hold.Note}}<p>Decision note: {{.Hold.Note}}</p>{{end}}
+</div>
+<h2>Findings ({{len .Hold.Findings}})</h2>
+{{if .Hold.Findings}}
+<table>
+<thead><tr><th>Severity</th><th>Rule</th><th>Where</th><th>What</th></tr></thead>
+<tbody>
+{{range .Hold.Findings}}
+<tr><td>{{.Severity}}</td><td class="mono">{{.RuleID}}</td><td class="mono">{{.Location}}</td><td>{{.Summary}}</td></tr>
+{{end}}
+</tbody>
+</table>
+{{else}}
+<p class="muted">No findings.</p>
+{{end}}
+{{if .Hold.Pending}}
+<h2>Decide</h2>
+<p class="muted">A note is required and is recorded in the audit log. It must not contain a credential.</p>
+<div class="forms">
+<form method="post" action="/demo/holds/{{.Hold.ID}}/approve" class="card">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label for="note-approve">Approve: why is this safe to release?</label>
+<textarea id="note-approve" name="note" required maxlength="2000"></textarea>
+<button type="submit" class="approve">Approve</button>
+</form>
+<form method="post" action="/demo/holds/{{.Hold.ID}}/reject" class="card">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label for="note-reject">Reject: why should this not be released?</label>
+<textarea id="note-reject" name="note" required maxlength="2000"></textarea>
+<button type="submit" class="reject">Reject</button>
+</form>
+</div>
+{{end}}
+<p><a href="/demo/holds">&larr; all held pushes</a></p>
+{{template "foot" .}}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -162,4 +163,38 @@ func ResolveReviewer(ctx context.Context, db *store.DB, username string) (Review
 		return ReviewerIdentity{}, err
 	}
 	return ReviewerIdentity{ID: u.ID, Username: u.Username}, nil
+}
+
+// ResponseScanner is the credential check every public or reviewer-facing page
+// goes through just before it is sent: the push path's own secrets scanner
+// with its default rules and no size cap, so the dashboard and the public demo
+// agree with the gateway on what a credential looks like and no rule is
+// relaxed or duplicated.
+type ResponseScanner struct{ *secrets.Scanner }
+
+// NewResponseScanner builds a ResponseScanner.
+func NewResponseScanner() *ResponseScanner {
+	sc := secrets.New(nil)
+	// Zero means "no cap" (see Scanner.ScanContent): a response is bounded by
+	// its handler, and a cap would leave everything past it unscanned.
+	sc.MaxFileBytes = 0
+	return &ResponseScanner{Scanner: sc}
+}
+
+// Rules returns the sorted ids of the secrets rules that fire on text. The
+// "secrets.skipped" notice is not a detection and is left out.
+func (s *ResponseScanner) Rules(text []byte) []string {
+	seen := map[string]bool{}
+	for _, f := range s.ScanContent(context.Background(), "response", text) {
+		if _, skip := finding.SkipScanner(f.RuleID); skip {
+			continue
+		}
+		seen[f.RuleID] = true
+	}
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
 }

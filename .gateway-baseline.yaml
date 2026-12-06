@@ -12,6 +12,26 @@ entries:
       AWS's own published example key id, used as a fixture in the
       image smoke test to prove a secret gets blocked. Not a credential.
 
+  - rule: aws-access-key-id
+    scanner: secrets
+    path: "internal/demo/web/landing.go"
+    reason: >-
+      AWS's own published example access key id,
+      shown on the public demo's landing page on purpose so visitors can
+      push it and watch it get held. It belongs to no account and grants
+      nothing. Scoped to this one file and rule, so a real key committed
+      anywhere else is still reported.
+
+  - rule: aws-secret-access-key
+    scanner: secrets
+    path: "internal/demo/web/landing.go"
+    reason: >-
+      AWS's own published example secret access key, shown on the public
+      demo's landing page on purpose so visitors can push it and watch it
+      get blocked. It belongs to no account and grants nothing. Scoped to
+      this one file and rule, so a real key committed anywhere else is
+      still reported.
+
   - rule: generic-assigned-secret
     scanner: secrets
     path: "internal/finding/finding.go"

@@ -588,3 +588,54 @@ was changed.
 - Fix: none to the implementation. The test now snapshots the tree after
   `quarantine.New` and asserts the refused Advertise and Receive leave it
   identical. The assertion got stricter (no new path of any kind), not weaker.
+
+## TestUpstreamShowsMaskedSubjectAndInitialsOnly (internal/demo/web/upstream_test.go), first run
+
+- Error: `upstream page lacks "AMS"` and `upstream page lacks ">B<"`; the page
+  showed the author as `T` for both commits.
+- Suspected cause: the test was wrong, not the page. The shared `git` test
+  helper exports `GIT_AUTHOR_NAME=Test` and `GIT_COMMITTER_NAME=Test`, and
+  those environment variables beat the `-c user.name=...` the fixture passed,
+  so both commits were authored by "Test" (initial `T`), which is what the
+  page correctly showed.
+- Fix: none to the implementation. The commit fixture now sets the author and
+  committer through the environment. The assertions (initials `AMS` and `B`,
+  no name, no email) were not changed or loosened.
+
+## TestSnippetsTriggerWhatTheyPromise (internal/demo/web/web_test.go), first run
+
+- Error: `snippet 2 ...: verdict release, page promises hold` and
+  `snippet 3 ...: verdict release, page promises block`, although both files
+  produced the expected findings (`AWS access key id committed`, `AWS secret
+  access key committed`).
+- Suspected cause: the test was wrong, not the snippets or the policy. It called
+  `ScanContent` directly, which leaves `Finding.Scanner` empty; the scanner
+  pool stamps the scanner name on each finding before policy evaluation, and
+  the demo policy's rules are scoped to `scanner: secrets`, so no rule matched
+  and the default (release) applied.
+- Fix: none to the implementation. The test now sets `Scanner` to the scanner's
+  name exactly as the pool does before evaluating the real
+  `deploy/demo/policy.yaml`. The expected verdicts (release, hold, block) were
+  not changed or loosened.
+
+## TestDecidedHoldIs409 (internal/demo/web/web_test.go), first run
+
+- Error: `second reject = 404, want 409`.
+- Suspected cause: a bug in the new code, not the test. `Reviewer.Reject` on an
+  already resolved hold returns `store.ErrNotFound` (Approve translates that
+  into a conflict, Reject does not), and the decision error mapping took
+  `ErrNotFound` to mean "wiped by a reset" and answered 404.
+- Fix: on `ErrNotFound` the handler re-reads the hold: if it still exists it was
+  decided (409 with the hold page), otherwise it is gone (404). No assertion
+  was weakened.
+
+## TestReviewerErrorsMapToStatuses/resetting (internal/demo/web/web_test.go), after review
+
+- Error: `"try again in a minute" appears 2 times, want once`; the page said
+  "demo is resetting; try again in a minute; try again in a minute."
+- Suspected cause: a bug in the new code, found in review, not the test.
+  `gateway.ErrResetting`'s text already ends with "try again in a minute" and
+  `decisionError` appended the same phrase again.
+- Fix: holds.go renders the sentinel's text once (`ErrResetting.Error()+"."`).
+  No other place in internal/demo/web builds a resetting message. The existing
+  assertions were kept; one was added. No assertion was weakened.

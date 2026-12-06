@@ -1,0 +1,23 @@
+{{template "head" .}}
+<h1>Upstream</h1>
+<p class="muted">The branches that reached each demo repository's upstream. Only released and approved pushes appear here; held and blocked ones never do.</p>
+{{range .Repos}}
+<h2>{{.Name}}</h2>
+{{if .Refs}}
+<table>
+<thead><tr><th>Ref</th><th>Commit</th><th>Time (UTC)</th><th>Subject</th><th>Author</th></tr></thead>
+<tbody>
+{{range .Refs}}
+<tr><td class="mono">{{.Ref}}</td><td class="mono">{{.SHA}}</td><td>{{.Time}}</td><td>{{.Subject}}</td><td>{{.Initials}}</td></tr>
+{{end}}
+</tbody>
+</table>
+{{if .Truncated}}<p class="muted">Showing the first {{len .Refs}} refs.</p>{{end}}
+{{else}}
+<p>nothing has reached the upstream yet</p>
+{{end}}
+{{if .Error}}<p class="muted">{{.Error}}</p>{{end}}
+{{else}}
+<p>nothing has reached the upstream yet</p>
+{{end}}
+{{template "foot" .}}

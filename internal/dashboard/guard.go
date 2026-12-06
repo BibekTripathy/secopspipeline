@@ -2,16 +2,13 @@ package dashboard
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"sort"
 	"strings"
 	"sync"
 
-	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
-	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner/secrets"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 )
 
 // withheldMessage is what a client sees instead of a body the guard stopped.
@@ -26,16 +23,12 @@ const withheldMessage = "response withheld: it would have contained a credential
 // dashboard and the gateway agree on what a credential looks like, and no rule
 // is relaxed or duplicated here.
 type guard struct {
-	scan *secrets.Scanner
+	scan *gateway.ResponseScanner
 	log  *slog.Logger
 }
 
 func newGuard(log *slog.Logger) *guard {
-	sc := secrets.New(nil)
-	// Zero means "no cap" (see Scanner.ScanContent): a response is bounded by
-	// its handler, and a cap would leave everything past it unscanned.
-	sc.MaxFileBytes = 0
-	return &guard{scan: sc, log: log}
+	return &guard{scan: gateway.NewResponseScanner(), log: log}
 }
 
 // rulesIn returns the ids of the rules that fire on a response body, sorted.
@@ -52,19 +45,7 @@ func (g *guard) rulesIn(body []byte) []string {
 	if vals, ok := jsonStrings(body); ok {
 		text = vals
 	}
-	seen := map[string]bool{}
-	for _, f := range g.scan.ScanContent(context.Background(), "response", text) {
-		if _, skip := finding.SkipScanner(f.RuleID); skip {
-			continue // secrets.skipped is a notice, not a detection
-		}
-		seen[f.RuleID] = true
-	}
-	ids := make([]string, 0, len(seen))
-	for id := range seen {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
+	return g.scan.Rules(text)
 }
 
 // rulesInValue answers the same question as rulesIn for one Go value, such as a
