@@ -46,6 +46,18 @@ Derived from `Cloud & Security Project Ideas.pdf`, which sets the MVP at
       and annotated tags, masked wherever recorded or shown
 - [x] Audit readers take a locked snapshot, so a read during an append cannot
       report a healthy log as broken
+- [x] Real client address behind a reverse proxy (`server.trusted_proxies`,
+      `server.client_ip_header`): headers are believed only from a trusted
+      peer, and the address feeds rate limits and logs
+- [x] Rate limiting of failed dashboard logins (`dashboard.login_limit`) and
+      of failed git credentials (`limits.auth_failures`): per-address
+      exponential backoff, bounded memory, an optional all-clients cap
+- [x] Expire a single held push, from the CLI (`gateway review -expire-id`)
+      and the dashboard, with a required note and an audit entry
+- [x] Dashboard overview counted from the audit log, with 24-hour, 7-day and
+      all-time windows, so it survives restarts and includes CLI decisions
+- [x] Dashboard sessions re-check their token on every request, so revoking
+      it, its expiry or disabling the user ends the session at once
 
 ## MVP remaining
 
@@ -123,11 +135,10 @@ Things a reader should know are missing, rather than discover:
 - **Verification adds latency to pushes.** A push that contains verifiable
   credentials can wait up to `push_budget` (10 seconds by default) for the
   providers.
-- **Reviewer dashboard gaps.** The dashboard exists (the former "no web
-  dashboard" gap is closed), but it has no expire button (expiry is automatic
-  or `gateway review -expire`), no rate limiting on login attempts, and its
-  overview counts verdicts since the gateway process started, so they reset
-  on restart.
+- **Dashboard sessions are in memory.** A gateway restart logs every reviewer
+  out. (Revoking a token, or disabling its user, does end a session at once.)
+- **Rate-limit state is in memory too.** The failed-login and failed-token
+  counters reset on restart, so a restart clears any lockouts.
 - **Ref deletions are rejected by the gateway.** A push that deletes a ref is
   refused, so a leaked branch cannot be cleaned up through it. Deletion support
   is a separate piece of work; the secrets scanner already skips the ref name

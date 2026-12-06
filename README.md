@@ -105,7 +105,17 @@ scope (it cannot push):
 ./bin/gateway token -user bob -issue dashboard -scopes review -repos acme/api
 ```
 
+From the dashboard a reviewer can approve, reject or expire a held push (each
+with a required note). The overview counts come from the audit log, so they
+survive restarts, and failed logins are rate limited per client address.
+
 → [Reviewer dashboard](docs/usage.md#reviewer-dashboard)
+
+**Behind a reverse proxy.** Set `server.trusted_proxies` so rate limits and
+logs see the real client address instead of the proxy's, and
+`dashboard.origin` to the public URL. A cloudflared example, and which paths
+to publish, are in
+[Running behind a reverse proxy](docs/operations.md#running-behind-a-reverse-proxy).
 
 Credential verification is off by default; turn it on per provider under
 `scan.verify` ([configuration](docs/configuration.md#scanning)). Enabling a
@@ -233,7 +243,8 @@ including an end-to-end suite that drives a real `git push`.
 | Commit signature scanner | working |
 | Policy engine, per-repo overrides, baselines | working |
 | Hold-for-approval + review CLI (`-note` required) | working |
-| Reviewer web dashboard (admin listener, session login, approve/reject) | working |
+| Reviewer web dashboard (admin listener, session login, approve/reject/expire, audit-log overview) | working |
+| Login and git-credential rate limiting; real client address behind a reverse proxy | working |
 | `review` token scope (dashboard only; cannot push) | working |
 | Review notes: required, 2000 characters max, refused if they contain a credential | working |
 | Ref, author, committer and tag scanning; masked wherever shown | working |
@@ -249,7 +260,7 @@ Known gaps are listed plainly in [the roadmap](docs/ROADMAP.md#honest-gaps).
 The ones that would matter in production: credential verification covers
 GitHub, Slack and AWS only and is off by default, so for any other credential
 type a live key and a rotated one look the same to the policy engine; and the
-dashboard has no expire button and no login rate limiting.
+dashboard's login sessions live in memory, so a gateway restart ends them.
 
 ### One deployment requirement
 

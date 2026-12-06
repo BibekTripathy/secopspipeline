@@ -35,6 +35,20 @@ Git will prompt once and remember it.
 A clean push behaves exactly like a normal one — same output, same timing,
 plus single-digit milliseconds of scanning.
 
+### `429 Too Many Requests` on push
+
+After many failed attempts from one address with a wrong, expired or revoked
+token, the gateway makes that address wait before it will look at another
+token: it answers `429` with a `Retry-After` header (seconds) and does not
+check the token at all while the wait lasts. The wait starts at one second and
+doubles with each further failure, up to 15 minutes, once an address has used
+up its free attempts (20 by default). Wait for `Retry-After`, then fix the
+token (a stale one in a credential helper is the usual cause). A valid token
+is never counted against you, and git's first request, which carries no
+credentials, is not counted either. This is not the same as the per-user push
+rate limit, which also answers `429`. Operators tune it with
+[`limits.auth_failures`](configuration.md#git-credential-backoff).
+
 ### Getting a token
 
 An operator issues it:
@@ -220,18 +234,21 @@ why it was held:
 
 approve with:  gateway review -approve 3adacafc974f035c -as <you> -note "<why>"
 reject with:   gateway review -reject  3adacafc974f035c -as <you> -note "<why>"
+expire with:   gateway review -expire-id 3adacafc974f035c -as <you> -note "<why>"
 ```
 
 ```sh
-gateway review -approve 3adacafc974f035c -as alice -note "accepted, rotating Friday"
-gateway review -reject  3adacafc974f035c -as alice -note "rotate the key first"
+gateway review -approve   3adacafc974f035c -as alice -note "accepted, rotating Friday"
+gateway review -reject    3adacafc974f035c -as alice -note "rotate the key first"
+gateway review -expire-id 3adacafc974f035c -as alice -note "branch deleted, nobody will retry"
 ```
 
-> **Breaking change: `-note` is now required** with `-approve` and `-reject`.
+> **Breaking change: `-note` is now required** with `-approve`, `-reject` and
+> `-expire-id`.
 > A decision with no reason is worth little in an audit trail. Without a note
 > (or with a blank one) the command fails before it opens anything, and so does
 > any other front end, since the rule lives in the reviewer itself. Automatic
-> expiry (`hold_expiry`, `-expire`) needs no note.
+> expiry (`hold_expiry`, `-expire <age>`) needs no note.
 
 The note goes into the audit log permanently and is shown on the dashboard, so
 the same rules apply on the CLI and in the dashboard. It is refused, with
@@ -287,15 +304,32 @@ by hand:
 gateway review -expire 168h
 ```
 
-Expiry needs no note. It is audited too (actor `system`). If the audit log cannot be written the
-holds stay pending, `gateway serve` logs an error and the next check retries.
+Expiry by age needs no note. It is audited too (actor `system`). If the audit
+log cannot be written the holds stay pending, `gateway serve` logs an error and
+the next check retries.
+
+To give up on **one** held push now, without approving or rejecting it, name it:
+
+```sh
+gateway review -expire-id 3adacafc974f035c -as alice -note "branch deleted, nobody will retry"
+```
+
+This is a human decision like approve and reject, so `-as` and `-note` are
+required and the note rules above apply (not blank, at most 2000 characters,
+no credentials). Nothing is forwarded and the quarantine copy is deleted. The
+audit entry, under your username and `via: cli`, is written before the state
+changes, so a decision the log cannot record does not happen and the hold
+stays pending. Expiring a push that is already expired is a harmless no-op
+(`push <id> was already expired; nothing was forwarded`); a push that was approved or rejected cannot
+be expired and gives an error. The dashboard has the same action (the
+**Expire** button, see below).
 
 ---
 
 ## Reviewer dashboard
 
 A browser front end for the same reviewing the CLI does: see what is held, read
-the findings, approve or reject with a note, and browse the audit log. It calls
+the findings, approve, reject or expire with a note, and browse the audit log. It calls
 the same `Reviewer` code as `gateway review`, so a decision made in the
 dashboard is audited and forwarded exactly like one made on the command line;
 its audit entry says `via: dashboard token <id>` instead of `via: cli`.
@@ -356,10 +390,24 @@ loopback, it has no prefix, because browsers refuse `__Host-` cookies there.
 - A session lasts `dashboard.session_ttl` (default `8h`). Sessions live in
   memory, so restarting the gateway logs everyone out.
 - The token is **re-checked on every request**. Revoking it
-  (`gateway token -revoke <id>`), disabling the user or removing its `review`
-  scope ends the session on the next click, not at expiry.
+  (`gateway token -revoke <id>`, even from another process), the token's own
+  expiry, disabling the user or removing its `review` scope ends the session
+  on its next request, not at the session's expiry: that request gets `401` and
+  the session cookie is cleared, so the reviewer has to log in again.
 - A wrong, expired or revoked token gets `401`; a valid token without the
   `review` scope gets `403`.
+- **Too many failed logins get `429`.** Failed logins are counted per client
+  address. After a few (5 by default) the address must wait before it can try
+  again, with the wait doubling per further failure up to 15 minutes, and the
+  login page says "Too many sign-in attempts. Try again in N seconds." The
+  gateway does not look at the token while you wait, so a correct token typed
+  too early is refused too; wait for the time shown (it is also in the
+  `Retry-After` header) and try again. If many reviewers are refused at once,
+  the gateway-wide cap on failures per minute has been reached: wait a minute
+  and tell the operator, since that pattern can mean someone is guessing
+  tokens. A successful login does not clear earlier failures, and failed
+  logins are logged and counted in metrics, never in the audit log. Settings:
+  [`dashboard.login_limit`](configuration.md#login-rate-limiting).
 - The login request must come from the dashboard's own origin; see
   `dashboard.origin` if a proxy changes the scheme or host.
 
@@ -367,14 +415,68 @@ loopback, it has no prefix, because browsers refuse `__Host-` cookies there.
 
 | Page | Shows |
 |---|---|
-| **Overview** | verdict counts (released, blocked, held) **since the gateway process started**, plus the number of holds pending review and forwards still pending delivery |
+| **Overview** | verdict counts (released, blocked, held) and review decisions (approved, rejected, expired) for the last 24 hours, the last 7 days and all time, counted from the audit log, plus the number of holds pending review and forwards still pending delivery |
 | **Held pushes** | pending holds, newest first: repository, ref, pusher, age, worst severity and finding count |
-| **Hold detail** | the push (repository, ref, revisions, pusher, state, expiry), its commits, the findings with the same text as the terminal (masked excerpts only), why it was held, and the approve and reject controls |
+| **Hold detail** | the push (repository, ref, revisions, pusher, state, expiry), its commits, the findings with the same text as the terminal (masked excerpts only), why it was held, and the approve, reject and expire controls |
 | **Audit log** | the hash-chained log, newest first, with the chain verification result (entries checked, ok or the error) |
 
-### Approving and rejecting
+#### Overview counts
 
-On a pending hold, type a note and choose **Approve** or **Reject**; a
+The Overview is counted from the audit log, not from counters in memory, so
+the numbers survive a restart and include decisions made with `gateway review`
+on the command line.
+
+- Each push is counted once, by its strictest ref verdict (released, blocked
+  or held), however many refs it updated.
+- Each review decision is counted once (approved, rejected or expired).
+- Windows: the last 24 hours and the last 7 days (both accurate to the minute),
+  and all time. Buttons labelled "24 hours", "7 days" and "All time" switch
+  between them; the page opens on 24 hours. A line above the buttons gives the
+  time of the first audit entry, where "all time" starts ("The audit log is
+  empty." when there is none).
+- If the audit log fails verification, the page shows a warning ("The audit
+  log failed verification. These counts cover only the entries before the
+  break; run `gateway audit -verify`.") and the counts cover only the entries
+  before the break (see [operations](operations.md#audit-log)).
+- Under "Needs attention", holds awaiting review and approved pushes awaiting
+  forwarding are still read from the database, so they are current rather than
+  windowed.
+
+`GET /api/overview` returns:
+
+```json
+{
+  "since": "2026-12-01T09:14:03Z",
+  "windows": {
+    "24h": {"released": 12, "blocked": 1, "held": 2, "approved": 1, "rejected": 0, "expired": 0},
+    "7d":  {"released": 80, "blocked": 6, "held": 9, "approved": 5, "rejected": 2, "expired": 1},
+    "all": {"released": 240, "blocked": 21, "held": 30, "approved": 17, "rejected": 8, "expired": 4}
+  },
+  "audit_intact": true,
+  "held_pending": 2,
+  "forward_pending": 0,
+  "released": 240,
+  "blocked": 21,
+  "held": 30
+}
+```
+
+- `since` is the time of the first audit entry, or `null` when the log is
+  empty.
+- `windows` holds `24h`, `7d` and `all`, each with `released`, `blocked`,
+  `held`, `approved`, `rejected` and `expired`.
+- `audit_intact` is `false` when the log fails verification; the counts then
+  cover only the entries before the break.
+- `held_pending` and `forward_pending` come from the database, not the audit
+  log.
+- The top-level `released`, `blocked` and `held` are the all-time figures
+  (the same as `windows.all`), kept for clients written before the windows
+  existed.
+
+### Approving, rejecting and expiring
+
+On a pending hold, type a note and choose **Approve**, **Reject** or
+**Expire**; a
 confirmation step shows your note before anything is sent. The note rules are
 those of the CLI (see [Reviewing held pushes](#reviewing-held-pushes)):
 **required, at most 2000 characters, and refused if it contains a credential**.
@@ -391,8 +493,14 @@ A refused note gets `400` with the reason, and nothing is recorded.
   already resolved cannot be rejected; both answer `409`.
 - If the audit log cannot be written the answer is `503` and nothing
   changed: the hold stays pending and nothing is forwarded.
-- Holds are not expired from the dashboard; automatic expiry still runs, and
-  `gateway review -expire` is the manual route.
+- **Expire gives up on a push without deciding it.** Nothing is forwarded and
+  the quarantine copy is deleted; the confirmation step says so. It is the same
+  action as `gateway review -expire-id`, audited under your username with
+  `via: dashboard token <id>`, and it needs the same note. Expiring a hold that
+  is already expired is a no-op (`200`); one that was approved or rejected
+  answers `409`. The API route is `POST /api/holds/{id}/expire`.
+- Automatic expiry by age still runs (`hold_expiry`), and
+  `gateway review -expire <age>` is the manual way to run it.
 
 ### When something is withheld
 
@@ -437,7 +545,8 @@ push is kept only in the store and the quarantine repository (see
 | `gateway review -show <id>` | show one held push in full |
 | `gateway review -approve <id> -as <user> -note <why>` | approve and queue for forwarding (`-note` required; repeating it is a no-op) |
 | `gateway review -reject <id> -as <user> -note <why>` | reject; nothing forwarded (`-note` required) |
-| `gateway review -expire <duration>` | expire pending pushes older than this |
+| `gateway review -expire-id <id> -as <user> -note <why>` | expire one held push now; nothing forwarded (`-note` required; repeating it is a no-op) |
+| `gateway review -expire <duration>` | expire pending pushes older than this (no note) |
 | `gateway retry [-push <id>] [-all]` | retry released pushes the upstream has not accepted yet |
 | `gateway policy -check <file>` | validate a policy file |
 | `gateway audit -verify` | verify the audit hash chain |

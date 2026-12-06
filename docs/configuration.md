@@ -4,9 +4,11 @@ Two files: the gateway config, and the policy it evaluates. Both ship as
 documented examples in [`configs/`](../configs).
 
 - [Gateway config](#gateway-config)
+- [Server (reverse proxy)](#server-reverse-proxy)
 - [Dashboard](#dashboard)
 - [Scanning](#scanning)
 - [Upstream credentials](#upstream-credentials)
+- [Limits](#limits)
 - [Audit](#audit)
 - [Repositories](#repositories)
 - [Validation at startup](#validation-at-startup)
@@ -74,6 +76,88 @@ awaiting review — losing it means those pushes can never be approved.
 
 ---
 
+## Server (reverse proxy)
+
+```yaml
+server:
+  trusted_proxies: []                  # CIDRs of reverse proxies you run
+  client_ip_header: CF-Connecting-IP   # "" means X-Forwarded-For only
+```
+
+Behind a reverse proxy (cloudflared, nginx, Caddy, a load balancer) every
+connection arrives from the proxy's address. The gateway uses the client
+address for the failed-login and failed-token rate limits
+([dashboard](#login-rate-limiting), [git](#git-credential-backoff)) and for
+its logs, so it must know which proxies to believe. See
+[Running behind a reverse proxy](operations.md#running-behind-a-reverse-proxy)
+for deployment examples.
+
+| Setting | Default | Notes |
+|---|---|---|
+| `trusted_proxies` | *(empty)* | CIDRs of the proxies whose forwarding headers are believed. Empty trusts nothing: every request is attributed to its TCP peer. |
+| `client_ip_header` | `CF-Connecting-IP` | A header that carries exactly one client address, set by the trusted proxy. An empty string means `X-Forwarded-For` only. |
+
+**How the client address is chosen.**
+
+- The forwarding headers are read **only when the direct TCP peer is inside a
+  `trusted_proxies` CIDR**. From any other peer they are never read, so a
+  client that reaches the gateway directly cannot claim another address by
+  sending `CF-Connecting-IP` or `X-Forwarded-For`. With `trusted_proxies`
+  empty, forwarding headers are never read at all.
+- From a trusted peer, the client is the value of `client_ip_header` when it
+  is present exactly once and is a valid IP address (no IPv6 zone). Otherwise
+  `X-Forwarded-For` is used, which is always the fallback.
+- `X-Forwarded-For` is read from the right (all header lines are joined, then
+  split on commas). Entries that are themselves trusted proxies are skipped,
+  and the first entry that is not trusted is the client. Entries may carry a
+  port. If every entry is a trusted proxy, the leftmost one is used.
+- Any value that does not parse (an empty or malformed entry, or an IPv6
+  zone) makes the gateway fall back to the TCP peer instead of guessing. At
+  most 32 entries are examined, counted from the right; a longer chain of
+  trusted hops also falls back to the peer.
+- IPv4-mapped IPv6 addresses (`::ffff:10.0.0.5`) are treated as the IPv4
+  address.
+
+The resolved address is used for git push authentication and its rate limit,
+the dashboard login and its rate limit, and log lines. Log lines carry
+`client_ip`, plus `peer` (the TCP peer) when the request came through a
+trusted proxy.
+
+**Validation.** These are refused at startup, with the entry named in the
+error:
+
+| Mistake | Why |
+|---|---|
+| a bare IP such as `10.0.0.5` | must be CIDR; for one host write `10.0.0.5/32` |
+| host bits set, such as `10.0.0.5/24` | the error suggests the masked form (`did you mean 10.0.0.0/24?`) |
+| a `/0` prefix (`0.0.0.0/0`, `::/0`) | it would trust every peer and let anyone spoof their address |
+| an IPv4-mapped IPv6 prefix such as `::ffff:10.0.0.0/104` | peers are unmapped before matching, so it could never match; use the IPv4 form |
+| an empty entry | nothing to trust |
+| a `client_ip_header` that is not a valid HTTP header name (an RFC 9110 token) | it could never match a header |
+| `client_ip_header: X-Forwarded-For` | it is always the fallback and has list semantics; use `""` for `X-Forwarded-For` only, or a single-address header |
+
+Examples:
+
+```yaml
+# cloudflared on the same host
+server:
+  trusted_proxies: ["127.0.0.1/32", "::1/128"]
+  client_ip_header: CF-Connecting-IP
+
+# nginx or Caddy on 10.0.0.5, setting X-Forwarded-For
+server:
+  trusted_proxies: ["10.0.0.5/32"]
+  client_ip_header: ""
+```
+
+**Two mistakes to avoid.** Forgetting `trusted_proxies` behind a proxy makes
+every client appear as the proxy's address, so all clients share one
+rate-limit bucket and the logs name only the proxy. Trusting a range that
+untrusted clients can reach lets them spoof their address. List only the
+proxies themselves.
+
+---
+
 ## Dashboard
 
 ```yaml
@@ -82,6 +166,13 @@ dashboard:
   allow_remote: false         # mount on a non-loopback admin_listen
   session_ttl: 8h             # how long a login lasts
   origin: ""                  # public origin behind a TLS proxy, e.g. https://gateway.example.com
+  login_limit:                # backoff for failed logins, per client address
+    free_attempts: 5
+    base_delay: 1s
+    max_delay: 15m
+    forget_after: 1h
+    max_tracked_ips: 10000
+    global_failures_per_minute: 30   # 0 disables the all-clients cap
 ```
 
 The [reviewer dashboard](usage.md#reviewer-dashboard) is served on the admin
@@ -91,8 +182,9 @@ listener at `/dashboard/`, with its JSON API under `/api/`.
 |---|---|---|
 | `enabled` | `true` | Whether the dashboard is wanted. It is still mounted only when the admin listener is loopback or `allow_remote` is set, and never when `admin_listen` is empty. The shipped example configs leave the whole block commented out, so these defaults apply. |
 | `allow_remote` | `false` | Permits mounting on an `admin_listen` that is not loopback (`127.0.0.0/8`, `::1`, `localhost`; `0.0.0.0`, `::` and a bare `:9090` are not loopback). Off by default because the login accepts personal access tokens: reaching it over a network should be deliberate, and behind TLS. |
-| `session_ttl` | `8h` | Lifetime of a login. Must be positive. Sessions are held in memory, so a gateway restart also ends them. |
+| `session_ttl` | `8h` | Lifetime of a login. Must be positive. Sessions are held in memory, so a gateway restart also ends them. A session re-checks its token on every request, so revoking the token, its expiry or disabling the user ends the session on its next request. |
 | `origin` | *(empty)* | The `scheme://host[:port]` browsers use. Login and every state-changing request must carry an `Origin` header equal to it; empty means the request's own scheme and host. Set it behind a reverse proxy that terminates TLS, where the gateway would otherwise see its internal address. An `https://` origin also makes the session cookie `Secure` and `__Host-` prefixed. Must be an absolute `http` or `https` origin with no path, query, fragment or credentials. |
+| `login_limit` | see [below](#login-rate-limiting) | Backoff for failed logins. |
 
 When the dashboard is enabled but the admin listener is not loopback and
 `allow_remote` is off, `gateway serve` starts without it and logs a warning
@@ -104,6 +196,48 @@ port only behind TLS.
 The gateway does not terminate TLS itself. For remote use, put a TLS reverse
 proxy in front of the admin listener and set `origin` to its public URL.
 
+### Login rate limiting
+
+`dashboard.login_limit` slows down anyone guessing tokens at the login. All
+six settings are optional; an omitted one keeps its default.
+
+| Setting | Default | Notes |
+|---|---|---|
+| `free_attempts` | `5` | Failures a client address may make before backoff starts. At least 1. |
+| `base_delay` | `1s` | The first lockout. Must be positive. |
+| `max_delay` | `15m` | The longest single lockout. At least `base_delay`. |
+| `forget_after` | `1h` | A client idle this long starts fresh. At least `max_delay`. |
+| `max_tracked_ips` | `10000` | How many client addresses are remembered. At least 1. |
+| `global_failures_per_minute` | `30` | Failures per minute across all clients. `0` disables this cap; it must not be negative. |
+
+- **Key.** Failures are counted per client address (see
+  [Server](#server-reverse-proxy)); an IPv6 address is keyed by its `/64`
+  prefix, so one host cannot rotate through its own prefix.
+- **Lockout.** After *k* failures the lockout is 0 while *k* is below
+  `free_attempts`, and otherwise `min(base_delay * 2^(k - free_attempts),
+  max_delay)`. With the defaults the fifth failure locks the address out for
+  1s, the sixth for 2s, and so on up to 15m.
+- **Memory.** Entries idle for `forget_after` are forgotten. At most
+  `max_tracked_ips` are kept; when the table is full the least recently used
+  entry is dropped and, if seen again, starts fresh. The all-clients cap bounds
+  what an attacker gains by rotating addresses to force that.
+- **Global cap.** `global_failures_per_minute` limits failures across every
+  client together. When it is exhausted, logins from everyone are refused
+  until it refills, which is why `scope="global"` in the
+  [metric](operations.md#what-to-alert-on) is worth an alert.
+- **A refused attempt** gets `429` with `Retry-After` and
+  `{"code":"rate_limited"}`, and the token is not checked. Every attempt is
+  counted as a failure before the token is looked at; a login that succeeds
+  refunds its own attempt but does not forgive earlier failures.
+- Wrong and unknown tokens get the identical `401` and take the same minimum
+  time (250ms), so the response does not say which it was.
+- Failed logins are counted in `gateway_dashboard_login_failures_total` and
+  written to the gateway log (never to the [audit log](#audit)), and no token
+  material is logged.
+
+Settings are checked at startup; an error names the setting, for example
+`dashboard.login_limit: max_delay (1s) must be >= base_delay (15m)`.
+
 ### The `review` token scope
 
 Signing in needs a token with the `review` scope (or `admin`, which implies
@@ -113,8 +247,8 @@ every scope):
 gateway token -user alice -issue dashboard -scopes review -repos acme/api
 ```
 
-`review` allows viewing held pushes and the audit log and approving or
-rejecting holds, within the token's `-repos` allowlist. It does not allow
+`review` allows viewing held pushes and the audit log and approving,
+rejecting or expiring holds, within the token's `-repos` allowlist. It does not allow
 pushing. The older `approve` scope remains reserved and is enforced nowhere.
 `-scopes` accepts only `push`, `approve`, `review` and `admin`.
 
@@ -260,10 +394,19 @@ limits:
   max_concurrent_pushes: 0    # receive-packs at once, gateway-wide; 0 = unlimited
   pushes_per_minute: 0        # per user; 0 = unlimited
   push_burst: 0               # back-to-back pushes allowed; 0 = pushes_per_minute
+  auth_failures:              # backoff for failed git credentials, per client address
+    free_attempts: 20
+    base_delay: 1s
+    max_delay: 15m
+    forget_after: 1h
+    max_tracked_ips: 10000
+    global_failures_per_minute: 0    # 0 = no all-clients cap
 ```
 
-These apply to `git-receive-pack` (the push itself), not to `info/refs`.
-They are checked after authentication and the repository check.
+`max_concurrent_pushes`, `pushes_per_minute` and `push_burst` apply to
+`git-receive-pack` (the push itself), not to `info/refs`. They are checked
+after authentication and the repository check. `auth_failures` is separate and
+is described [below](#git-credential-backoff).
 
 `max_concurrent_pushes` bounds how many pushes are quarantined, scanned and
 held in memory at once. A push over the cap is refused immediately with
@@ -273,6 +416,34 @@ held in memory at once. A push over the cap is refused immediately with
 (or `pushes_per_minute` when `push_burst` is zero). A push without a token
 gets `429 Too Many Requests` with `Retry-After` set to when the next token
 is due. The key is the token's user, so one user's many tokens share a bucket.
+
+### Git credential backoff
+
+`limits.auth_failures` slows down anyone guessing push tokens. It takes the
+same six settings as [`dashboard.login_limit`](#login-rate-limiting), with
+the same meaning and validation, but different defaults:
+
+| Setting | Default |
+|---|---|
+| `free_attempts` | `20` |
+| `base_delay` | `1s` |
+| `max_delay` | `15m` |
+| `forget_after` | `1h` |
+| `max_tracked_ips` | `10000` |
+| `global_failures_per_minute` | `0` (no all-clients cap) |
+
+The defaults are generous and the global cap is off because a whole team may
+share one NAT address, and one developer's stale token should not lock out the
+rest.
+
+- Only requests that **present a token** are counted. Git's first request,
+  which carries no credentials, is not.
+- A valid token refunds its attempt, and so does a backend fault (a database
+  error is not the client's failure). Earlier failures are not forgiven.
+- While an address is locked out the git listener answers `429` with
+  `Retry-After` and does not check the token. This is separate from the
+  per-user `pushes_per_minute` limit, which is keyed by user and unchanged.
+- Refusals are counted in `gateway_auth_rate_limited_total{listener="git"}`.
 
 ---
 
@@ -349,11 +520,18 @@ pushes:
 - `admin_listen` differs from `listen`
 - repo names are unique once flattened to a mirror directory (`acme/api` and
   `acme_api` collide), and no repo key ends in `.git`
-- `upstream.fetch_timeout` is positive and the `limits` values are not
+- `upstream.fetch_timeout` is positive and the `limits` counts are not
   negative
 - `audit.anchor_interval` is not negative
 - `dashboard.session_ttl` is positive and `dashboard.origin` is empty or a bare
   `http(s)://host[:port]` origin
+- `dashboard.login_limit` and `limits.auth_failures` each satisfy their rules
+  (`free_attempts` and `max_tracked_ips` at least 1, `base_delay` positive,
+  `max_delay` at least `base_delay`, `forget_after` at least `max_delay`,
+  `global_failures_per_minute` not negative)
+- `server.trusted_proxies` entries are valid CIDRs with no host bits set, not
+  `/0`, not IPv4-mapped and not empty, and `server.client_ip_header` is a valid
+  header name other than `X-Forwarded-For`
 - unknown YAML keys are an error, so a typo is caught rather than ignored
 
 A typo in one team's policy file **stops the gateway coming up**, where an

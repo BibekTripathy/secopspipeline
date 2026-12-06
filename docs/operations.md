@@ -4,6 +4,7 @@ Deploying and running the gateway.
 
 - [Deploying](#deploying)
 - [Docker](#docker)
+- [Running behind a reverse proxy](#running-behind-a-reverse-proxy)
 - [The trust boundary](#the-trust-boundary)
 - [Health and metrics](#health-and-metrics)
 - [Audit log](#audit-log)
@@ -95,6 +96,149 @@ gh attestation verify oci://ghcr.io/bibektripathy/secopspipeline:latest \
 
 ---
 
+## Running behind a reverse proxy
+
+The gateway does not terminate TLS (see [TLS](#tls)), so in practice something
+sits in front of it: cloudflared, nginx, Caddy, a load balancer. Two things
+then need setting, or the gateway misbehaves quietly:
+
+1. **`server.trusted_proxies`**, so the gateway knows the real client address
+   ([reference](configuration.md#server-reverse-proxy)).
+2. **`dashboard.origin`**, so the dashboard's same-origin check and cookies
+   match the public URL.
+
+### What to expose
+
+The two listeners are different and must not be mixed up:
+
+| Listener | Serves | Public? |
+|---|---|---|
+| `listen` | git push, and nothing else | yes, this is what developers use |
+| `admin_listen` | `/metrics`, `/healthz`, `/readyz` **and** the dashboard (`/dashboard/`, `/api/`) | **no**, except the dashboard paths |
+
+`/metrics` describes your security posture and `/readyz` reveals the state of
+your database. Do not publish the admin listener as a whole. Route only the
+dashboard paths from a public hostname to it, and let nothing else through.
+
+The dashboard needs these paths on the admin listener, all of them:
+
+- `/dashboard/` and everything under it: the page, `/dashboard/assets/...`
+  and the favicon. `/dashboard` without the slash is redirected to
+  `/dashboard/` by the server, so allow it too or the redirect never happens.
+- `/api/`: the JSON API the page calls, including the login at
+  `/api/session`.
+
+Nothing else is needed. In particular, `/` on the admin listener is a 404, so
+tell reviewers to open `/dashboard/`.
+
+Use separate hostnames for git and for the dashboard. A repository whose name
+starts with `api/` would otherwise be indistinguishable from the dashboard's
+`/api/` paths.
+
+### Example: cloudflared (Cloudflare Tunnel) on the same host
+
+`config.yml` for cloudflared, with the gateway on its default loopback
+addresses (`listen: 127.0.0.1:8080`, `admin_listen: 127.0.0.1:9090`):
+
+```yaml
+tunnel: <TUNNEL_ID>
+credentials-file: /etc/cloudflared/<TUNNEL_ID>.json
+
+ingress:
+  # Developers push here.
+  - hostname: git.example.com
+    service: http://127.0.0.1:8080
+
+  # Reviewers open https://review.example.com/dashboard/ . Only the dashboard
+  # paths are routed to the admin listener, so /metrics, /healthz and /readyz
+  # are not reachable through the tunnel.
+  - hostname: review.example.com
+    path: ^/(dashboard(/|$)|api/)
+    service: http://127.0.0.1:9090
+
+  # Everything else, including review.example.com/metrics, is a 404.
+  - service: http_status:404
+```
+
+cloudflared treats `path` as a regular expression and matches the first rule
+that fits, so the order matters and the final catch-all rule is mandatory.
+
+The matching gateway config:
+
+```yaml
+listen: 127.0.0.1:8080
+admin_listen: 127.0.0.1:9090      # stays on loopback
+
+server:
+  trusted_proxies: ["127.0.0.1/32", "::1/128"]   # cloudflared, same host
+  client_ip_header: CF-Connecting-IP             # the default
+
+dashboard:
+  enabled: true
+  allow_remote: false             # not needed: admin_listen is loopback
+  origin: https://review.example.com
+```
+
+- **`trusted_proxies`** lists where cloudflared connects from. On the same
+  host that is loopback. Cloudflare sets `CF-Connecting-IP` to the client
+  address; the gateway reads it only from these peers.
+- **`dashboard.allow_remote`** is needed only when `admin_listen` is **not** a
+  loopback address, for example in the Docker image, which binds
+  `0.0.0.0:9090`, or when the proxy runs on another machine. With cloudflared
+  on the same host, keep `admin_listen` on `127.0.0.1` and `allow_remote` off,
+  so nothing but the tunnel can reach the dashboard.
+- **`dashboard.origin`** is required behind TLS termination. The browser sends
+  `Origin: https://review.example.com`, but the gateway sees plain HTTP from
+  the proxy, so without it login is refused as cross-origin. An `https://`
+  origin also makes the session cookie `Secure` and `__Host-` prefixed.
+
+Check it: from outside, `https://review.example.com/metrics` should be a 404
+and `https://review.example.com/dashboard/` should load the login page. After
+a failed login, the gateway log line carries the real address in `client_ip`
+and the tunnel's in `peer`.
+
+### Other proxies (nginx, Caddy)
+
+These set `X-Forwarded-For`, not `CF-Connecting-IP`. Use the header as the
+fallback and list the proxy's own address:
+
+```yaml
+server:
+  trusted_proxies: ["10.0.0.5/32"]   # the proxy's address as the gateway sees it
+  client_ip_header: ""               # X-Forwarded-For only
+```
+
+The gateway takes the rightmost `X-Forwarded-For` entry that is not itself a
+trusted proxy, so anything a client puts at the left of the header is ignored.
+That only holds if your proxy **appends** the connecting address to
+`X-Forwarded-For` or **replaces** the header, rather than passing a
+client-supplied value through untouched (in nginx,
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` appends and
+`$remote_addr` replaces). Check what your proxy does by sending a request with
+a made-up `X-Forwarded-For` and reading `client_ip` in the gateway log. Apply
+the same route restriction as above: publish `listen`, and from `admin_listen`
+only `/dashboard/` and `/api/`.
+
+### Getting it wrong
+
+- **`trusted_proxies` left empty behind a proxy.** Every client appears as the
+  proxy's address. They all share one rate-limit bucket, so one person's
+  failed logins or bad git tokens lock **everyone** out of the dashboard or
+  of pushing, and the logs show only the proxy.
+- **Trusting a range untrusted clients can reach.** Anyone who can connect to
+  the gateway from inside a trusted CIDR can choose their address by sending
+  `CF-Connecting-IP` or `X-Forwarded-For`, and so dodge the rate limits and
+  write a false address into the logs. List only the proxy's own addresses, not
+  a whole network, and keep the gateway's ports closed to everything else.
+  `/0` is refused at startup.
+- **Publishing `admin_listen` as a whole.** `/metrics` and `/readyz` become
+  public. Route only the dashboard paths.
+- **`dashboard.origin` missing or wrong.** Login fails with a cross-origin
+  error. It must equal what the browser shows: scheme, host and port, no
+  trailing slash or path.
+
+---
+
 ## The trust boundary
 
 This is the one thing that, if misconfigured, makes everything else
@@ -129,11 +273,22 @@ gateway_scanner_errors_total{scanner="…"}
 gateway_scanner_seconds_total{scanner="…"}
 gateway_scan_duration_seconds_bucket{le="…"}
 gateway_held_pushes
+gateway_dashboard_login_failures_total{reason="invalid_token|missing_scope"}
+gateway_auth_rate_limited_total{listener="dashboard|git",scope="ip|global"}
 gateway_scan_skipped_total{scanner="secrets|iac|deps",reason="binary|too-large|skipped-extension|unparseable"}
 secops_forward_total{result="ok|failed|abandoned"}
 secops_forward_pending
 gateway_uptime_seconds
 ```
+
+`gateway_dashboard_login_failures_total` counts refused dashboard logins by
+reason: `invalid_token` (wrong, unknown, expired or revoked) or
+`missing_scope` (a valid token without `review`). `gateway_auth_rate_limited_total`
+counts requests refused with `429` because the failed-credential limit was
+reached, by listener and by `scope`: `ip` (that client address is locked out)
+or `global` (the all-clients cap tripped). Neither carries an address, token
+or user as a label. Failed logins also go to the gateway log, never to the
+audit log.
 
 `secops_forward_total` counts refs sent upstream by outcome. A push is
 reported successful to the developer before it is forwarded, so this is where
@@ -148,6 +303,9 @@ released pushes still waiting in the [outbox](#forward-outbox).
 | `secops_forward_total{result="failed"}` rising | Released pushes are not reaching the upstream. The developer was told it worked. |
 | `secops_forward_pending` not draining | The upstream is down or rejecting pushes; the pushes are safe but undelivered. |
 | `secops_forward_total{result="abandoned"}` rising | Pushes were given up on and need an operator. |
+| `gateway_auth_rate_limited_total{scope="global"}` rising | The all-clients cap on failed credentials tripped, so everyone on that listener is being refused until it refills. Likely a distributed guessing attempt. The cap is on by default for the dashboard (30 a minute) and off for git, so this is usually `listener="dashboard"`. Check the log for `rate limit tripped`. |
+| `gateway_auth_rate_limited_total{scope="ip"}` rising steadily | One address (or several) keeps hitting the limit: a script with a stale token, or someone guessing. A burst from one office is usually a mistyped or revoked token. If it is every client at once, suspect an unset `server.trusted_proxies`. |
+| `gateway_dashboard_login_failures_total` rising | Failed dashboard logins. `invalid_token` is guessing or a revoked token still in someone's browser; `missing_scope` is a real token being used where it cannot work. |
 | `gateway_held_pushes` growing | Nobody is reviewing. Held pushes are blocked pushes until someone acts. |
 | `gateway_findings_suppressed_total` climbing | The baseline is absorbing more each release — the gateway is being worked around. |
 | `gateway_scan_skipped_total` rising | Content is passing through without being fully checked; the `scanner` label says by which scanner. `secrets`: binary, oversized or skip-listed files not searched for secrets. `iac`: oversized or binary infrastructure files. `deps`: a manifest over the limit, or one that does not parse, whose dependencies were not checked. Raise the scanner's `max_file_bytes` if legitimate files are over it, or set its `on_skip` (`secrets:`, `iac:`, `dependencies:` in the policy) to hold or block. |
@@ -461,8 +619,24 @@ push, or raise the limit if the size is legitimate.
 
 **git push fails with HTTP 503 or 429**
 503 means `limits.max_concurrent_pushes` pushes were already running; 429
-means the user exceeded `limits.pushes_per_minute`. Both carry `Retry-After`,
-so retrying shortly succeeds. Raise the limits if this is ordinary load.
+means the user exceeded `limits.pushes_per_minute`, or the client address is
+locked out after repeated bad tokens (`limits.auth_failures`; the response text
+says "too many failed authentication attempts"). All carry `Retry-After`, so
+retrying shortly succeeds. Raise the limits if this is ordinary load.
+
+**Everyone is locked out of the dashboard, or of git, at once**
+Almost always an unset `server.trusted_proxies` behind a proxy: every client
+shares the proxy's address and so one bucket. The log lines show the same
+`client_ip` for everyone. See
+[Running behind a reverse proxy](#running-behind-a-reverse-proxy). If the
+addresses are correct and `gateway_auth_rate_limited_total{scope="global"}` is
+rising, the all-clients cap tripped; see
+[what to alert on](#what-to-alert-on).
+
+**A reviewer is logged out unexpectedly**
+Sessions end when the gateway restarts and when the session's token is
+revoked or has expired, or its user is disabled. The log says
+`dashboard session ended: token no longer valid`.
 
 **Pushes are slow to start and the log shows mirror refresh warnings**
 The upstream is slow or unreachable. Each refresh is bounded by

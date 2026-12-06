@@ -18,16 +18,49 @@ admin_listen: 0.0.0.0:9090
 #   allow_remote: true
 #   session_ttl: 8h
 #   origin: ""            # e.g. https://gateway.example.com
+#   # Backoff for failed logins, per client address. After free_attempts
+#   # failures the lockout is min(base_delay * 2^(failures - free_attempts),
+#   # max_delay). Refused attempts get 429 with Retry-After.
+#   login_limit:
+#     free_attempts: 5
+#     base_delay: 1s
+#     max_delay: 15m
+#     forget_after: 1h
+#     max_tracked_ips: 10000
+#     global_failures_per_minute: 30   # 0 disables the all-clients cap
 
 # Behind a reverse proxy (cloudflared, nginx, a load balancer) every request
 # arrives from the proxy's address. List the proxy's address here so the real
 # client address is used for rate limits and logs. Forwarding
 # headers are believed ONLY from a direct peer inside these CIDRs and ignored
-# from everyone else. Leave empty when clients connect directly. A /0 is
-# refused. cloudflared on the same host connects from loopback.
+# from everyone else. Leave empty when clients connect directly. Entries must
+# be CIDRs (10.0.0.5/32 for one host); a /0 is refused.
+#
+# In a container the proxy is NOT on 127.0.0.1. If a proxy container fronts
+# this one (docker compose), the gateway sees the proxy's address on the
+# Docker network, so list that network's subnet (docker network inspect
+# <network>) or the proxy's fixed address, for example:
+#   trusted_proxies: ["172.18.0.0/16"]
+# Do not list a range that other, untrusted containers or hosts can reach, and
+# keep the published ports closed to everything but the proxy. With cloudflared
+# sharing the gateway's network namespace, loopback applies; with nginx or
+# Caddy, set client_ip_header to "" so X-Forwarded-For is used. If you forget
+# this behind a proxy, all clients share one rate-limit bucket.
 # server:
-#   trusted_proxies: ["127.0.0.1/32", "::1/128"]
+#   trusted_proxies: ["172.18.0.0/16"]
 #   client_ip_header: CF-Connecting-IP   # "" means X-Forwarded-For only
+
+# Per-client-address backoff for FAILED git credentials. Requests without
+# credentials are never counted. Developers behind one NAT share an address,
+# so the defaults are generous and the global cap is off.
+# limits:
+#   auth_failures:
+#     free_attempts: 20
+#     base_delay: 1s
+#     max_delay: 15m
+#     forget_after: 1h
+#     max_tracked_ips: 10000
+#     global_failures_per_minute: 0   # 0 disables the all-clients cap
 
 data_dir: /data
 
