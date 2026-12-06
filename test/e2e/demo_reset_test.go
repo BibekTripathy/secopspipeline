@@ -25,8 +25,8 @@ dashboard:
   enabled: true
 demo:
   enabled: true
-  public_url: https://demo.example.com
-upstream:
+  public_url: %[6]s
+%[7]supstream:
   forward_retry_interval: 1s
 repos:
   demo/playground:
@@ -44,6 +44,19 @@ type demoServeOptions struct {
 	// HoldPolicy writes a policy under which every secrets finding is held,
 	// and points policy_file at it.
 	HoldPolicy bool
+	// ShippedPolicy points policy_file at a copy of deploy/demo/policy.yaml,
+	// the policy the public demo runs. It wins over HoldPolicy.
+	ShippedPolicy bool
+	// DemoExtra is YAML under the demo: key, every line indented by two
+	// spaces and ending in a newline (for example a "  caps:" block).
+	DemoExtra string
+	// TLSProxy puts an HTTPS reverse proxy in front of the public listener
+	// and sets demo.public_url to its origin, the way production sits behind
+	// Cloudflare: the public POST handlers need an https Origin and the CSRF
+	// cookie is Secure. The proxy is f.Proxy. It makes serve trust the proxy
+	// (127.0.0.1/32) and read the visitor address from CF-Connecting-IP,
+	// which the proxy sets; see tlsProxy.
+	TLSProxy bool
 }
 
 // newDemoServeFixture is newServeFixture for demo mode: the one repo is a demo
@@ -70,12 +83,23 @@ func newDemoServeFixtureWith(t *testing.T, opts demoServeOptions) *ServeFixture 
 	}
 	f.BaseURL = "http://" + f.AdminAddr
 	extra := opts.TopExtra
-	if opts.HoldPolicy {
+	publicURL := "https://demo.example.com"
+	if opts.TLSProxy {
+		f.Proxy = newTLSProxy(t, f.GitAddr)
+		publicURL = f.Proxy.URL
+		extra += demoProxyConfig
+	}
+	switch {
+	case opts.ShippedPolicy:
+		policyPath := filepath.Join(dir, "policy.yaml")
+		writeFile(t, policyPath, readFile(t, filepath.Join("..", "..", "deploy", "demo", "policy.yaml")))
+		extra += "policy_file: " + policyPath + "\n"
+	case opts.HoldPolicy:
 		policyPath := filepath.Join(dir, "policy.yaml")
 		writeFile(t, policyPath, serveHoldPolicy)
 		extra += "policy_file: " + policyPath + "\n"
 	}
-	writeFile(t, f.ConfigPath, fmt.Sprintf(demoServeConfigTmpl, f.GitAddr, f.AdminAddr, f.DataDir, f.UpstreamPath, extra))
+	writeFile(t, f.ConfigPath, fmt.Sprintf(demoServeConfigTmpl, f.GitAddr, f.AdminAddr, f.DataDir, f.UpstreamPath, extra, publicURL, opts.DemoExtra))
 	f.cli(t, "user", "-create", "alice")
 	f.cli(t, "user", "-create", "bob")
 	f.PushToken = f.issueToken(t, "alice", "push")

@@ -66,6 +66,9 @@ type ServeFixture struct {
 	// PushToken has the push scope (user alice); ReviewToken the review scope
 	// (user bob). Both are raw secrets: they must never appear in any output.
 	PushToken, ReviewToken string
+	// Proxy is the HTTPS front of the public listener, set only by a demo
+	// fixture started with TLSProxy.
+	Proxy *tlsProxy
 	// Planted lists every raw secret a test put into a commit; see Plant.
 	Planted []string
 
