@@ -231,10 +231,9 @@ func runServe(args []string) error {
 				Config: cfg, DB: db, Audit: auditLog, Outbox: g.Outbox(),
 			},
 			AuditPath:  cfg.AuditLogPath(),
-			Metrics:    reg,
 			HoldExpiry: cfg.HoldExpiry,
 		}
-		if err := mountDashboard(adminMux, cfg.AdminListen, cfg.Dashboard, db, data, log); err != nil {
+		if err := mountDashboard(adminMux, cfg.AdminListen, cfg.Dashboard, db, data, reg, log); err != nil {
 			return err
 		}
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/dashboard"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/metrics"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/transport/githttp"
 )
@@ -54,9 +55,10 @@ func shouldMountDashboard(adminListen string, cfg config.DashboardConfig) (mount
 // allow it, and says what it did in the log.
 //
 // data carries what the JSON endpoints need (the serve process's reviewer,
-// audit log path and metrics); its zero value serves login and the SPA only.
+// audit log path and hold expiry); reg receives the dashboard's login failure
+// counters and may be nil. A zero data serves login and the SPA only.
 func mountDashboard(mux *http.ServeMux, adminListen string, cfg config.DashboardConfig,
-	db *store.DB, data dashboard.Data, log *slog.Logger) error {
+	db *store.DB, data dashboard.Data, reg *metrics.Registry, log *slog.Logger) error {
 
 	mount, warning := shouldMountDashboard(adminListen, cfg)
 	if warning != "" {
@@ -65,7 +67,7 @@ func mountDashboard(mux *http.ServeMux, adminListen string, cfg config.Dashboard
 	if !mount {
 		return nil
 	}
-	srv, err := dashboard.New(dashboard.Options{Auth: db, Log: log, Config: cfg, Data: data, Metrics: data.Metrics})
+	srv, err := dashboard.New(dashboard.Options{Auth: db, Log: log, Config: cfg, Data: data, Metrics: reg})
 	if err != nil {
 		return err
 	}

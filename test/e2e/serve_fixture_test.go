@@ -76,6 +76,12 @@ type ServeFixture struct {
 	Binary       string
 
 	logs *syncBuffer
+
+	// The running serve process, and a channel that receives its exit status.
+	// nil between stop and the next start; see Restart.
+	proc    *exec.Cmd
+	exited  chan error
+	cleanup bool // the one t.Cleanup that stops proc is registered
 }
 
 // syncBuffer is a goroutine-safe bytes.Buffer; the subprocess writes to it
@@ -231,14 +237,11 @@ func (f *ServeFixture) start(t *testing.T) {
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		select {
-		case <-exited:
-		case <-time.After(15 * time.Second):
-			t.Errorf("gateway serve did not exit after kill")
-		}
-	})
+	f.proc, f.exited = cmd, exited
+	if !f.cleanup {
+		f.cleanup = true
+		t.Cleanup(func() { f.stop(t) })
+	}
 
 	waitReachable(t, f.GitAddr)
 	deadline := time.Now().Add(15 * time.Second)
@@ -253,6 +256,7 @@ func (f *ServeFixture) start(t *testing.T) {
 		}
 		select {
 		case err := <-exited:
+			f.proc, f.exited = nil, nil // already reaped
 			t.Fatalf("gateway serve exited during startup: %v\n%s", err, f.Logs())
 		default:
 		}
@@ -261,6 +265,31 @@ func (f *ServeFixture) start(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+// stop kills the serve process (no graceful shutdown, as after a crash) and
+// waits for it to exit. It does nothing when no process is running.
+func (f *ServeFixture) stop(t *testing.T) {
+	t.Helper()
+	if f.proc == nil {
+		return
+	}
+	_ = f.proc.Process.Kill()
+	select {
+	case <-f.exited:
+	case <-time.After(15 * time.Second):
+		t.Errorf("gateway serve did not exit after kill")
+	}
+	f.proc, f.exited = nil, nil
+}
+
+// Restart stops `gateway serve` and starts it again on the same config, data
+// directory and ports, and waits until it is reachable. Sessions of the old
+// process are gone: log in again.
+func (f *ServeFixture) Restart(t *testing.T) {
+	t.Helper()
+	f.stop(t)
+	f.start(t)
 }
 
 // Logs returns everything the serve process wrote to stdout and stderr so far.

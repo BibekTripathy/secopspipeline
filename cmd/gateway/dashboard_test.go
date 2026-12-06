@@ -88,7 +88,7 @@ func TestDashboardMountsOnAdminOnly(t *testing.T) {
 
 	// Loopback: mounted on the admin mux, existing endpoints untouched.
 	admin := githttp.AdminMux(nil, nil, "test")
-	if err := mountDashboard(admin, "127.0.0.1:9090", cfg, db, dashboard.Data{}, log); err != nil {
+	if err := mountDashboard(admin, "127.0.0.1:9090", cfg, db, dashboard.Data{}, nil, log); err != nil {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]int{
@@ -103,7 +103,7 @@ func TestDashboardMountsOnAdminOnly(t *testing.T) {
 
 	// Non-loopback without allow_remote: not mounted, and the log says why.
 	locked := githttp.AdminMux(nil, nil, "test")
-	if err := mountDashboard(locked, "0.0.0.0:9090", cfg, db, dashboard.Data{}, log); err != nil {
+	if err := mountDashboard(locked, "0.0.0.0:9090", cfg, db, dashboard.Data{}, nil, log); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/dashboard/", "/api/session"} {

@@ -22,7 +22,6 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
-	"github.com/BibekTripathy/SecOpsPipeline/internal/metrics"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/upstream"
 )
@@ -53,8 +52,8 @@ type dataFixture struct {
 	auditPath string
 	auditLog  *audit.Log
 	reviewer  *gateway.Reviewer
-	metrics   *metrics.Registry
 	devID     string
+	opts      Options // what the Server was built from; restart builds another
 }
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -77,7 +76,7 @@ func newDataFixture(t *testing.T, expiry time.Duration) *dataFixture {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
-	d := &dataFixture{dir: t.TempDir(), metrics: metrics.New()}
+	d := &dataFixture{dir: t.TempDir()}
 	d.upstream = filepath.Join(d.dir, "up.git")
 	d.quar = filepath.Join(d.dir, "quarantine.git")
 	git(t, d.dir, "init", "--bare", "--quiet", "--initial-branch=main", d.upstream)
@@ -118,7 +117,8 @@ func newDataFixture(t *testing.T, expiry time.Duration) *dataFixture {
 				Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 			},
 		}
-		o.Data = Data{DB: db, Reviewer: d.reviewer, AuditPath: d.auditPath, Metrics: d.metrics, HoldExpiry: expiry}
+		o.Data = Data{DB: db, Reviewer: d.reviewer, AuditPath: d.auditPath, HoldExpiry: expiry}
+		d.opts = *o
 	})
 	dev, err := d.db.CreateUser(context.Background(), auth.User{Username: "dev"})
 	if err != nil {
@@ -921,35 +921,253 @@ func (failingPusher) Push(context.Context, string, string, string, string) error
 	return fmt.Errorf("upstream down")
 }
 
+// seedAudit appends entries at explicit times through the fixture's log.
+func (d *dataFixture) seedAudit(es ...audit.Entry) {
+	d.t.Helper()
+	for _, e := range es {
+		if _, err := d.auditLog.Append(e); err != nil {
+			d.t.Fatal(err)
+		}
+	}
+}
+
+func aEntry(push, verdict string, at time.Time) audit.Entry {
+	return audit.Entry{Time: at.UTC(), PushID: push, Repo: holdRepo, Ref: "main", Actor: "dev", Verdict: verdict}
+}
+
 func TestOverview(t *testing.T) {
 	d := newDataFixture(t, 0)
-	for _, v := range []string{"release", "release", "release", "block", "hold", "hold"} {
-		d.metrics.ObserveVerdict(v)
-	}
+	now := d.now()
+	ago := func(dur time.Duration) time.Time { return now.Add(-dur) }
+	// The counts come from the audit log. The first entry (10 days old) is the
+	// log's start. Pushes have several ref entries, interleaved.
+	d.seedAudit(
+		aEntry("pF", "release", ago(240*time.Hour)), // all-time only
+		aEntry("pA", "release", ago(2*time.Hour)),   // pA: release, hold, release -> held
+		aEntry("pB", "release", ago(2*time.Hour)),   // pB: release
+		aEntry("pA", "hold", ago(2*time.Hour)),
+		aEntry("pA", "release", ago(2*time.Hour)),
+		aEntry("pC", "block", ago(3*time.Hour)), // pC: block, hold -> blocked
+		aEntry("pC", "hold", ago(3*time.Hour)),
+		aEntry("pD", "release", ago(time.Hour)),
+		aEntry("pE", "hold", ago(30*time.Hour)),   // 7d and all-time
+		aEntry("pD", "forwarded", ago(time.Hour)), // not a verdict: never counted
+		aEntry("pr", "rejected", ago(5*time.Hour)),
+		aEntry("pe", "expired", ago(26*time.Hour)),
+	)
 	d.mainHold()
 	d.addHold("p2", holdRepo, "refs/heads/two", gitZero, d.commits[0], time.Hour)
 	rita := d.as("rita", nil)
-	// One approval that cannot be delivered yet stays in the outbox.
+	// One approval that cannot be delivered yet stays in the outbox. It is also
+	// an audit entry ("approved"), counted from the log like any other.
 	d.reviewer.Outbox.Pusher = failingPusher{}
 	if rr := rita.post("/api/holds/p2/approve", note("ok")); rr.Code != http.StatusAccepted {
 		t.Fatalf("approve = %d: %s", rr.Code, rr.Body)
 	}
 
-	var o struct {
-		Since          string
-		Released       int
-		Blocked        int
-		Held           int
-		HeldPending    int `json:"held_pending"`
-		ForwardPending int `json:"forward_pending"`
+	rr := rita.get("/api/overview")
+	var o overviewResponse
+	decode(t, rr, &o)
+	want := overviewResponse{
+		Windows: overviewWindows{
+			H24: counts{Released: 2, Blocked: 1, Held: 1, Approved: 1, Rejected: 1},
+			D7:  counts{Released: 2, Blocked: 1, Held: 2, Approved: 1, Rejected: 1, Expired: 1},
+			All: counts{Released: 3, Blocked: 1, Held: 2, Approved: 1, Rejected: 1, Expired: 1},
+		},
+		AuditIntact:    true,
+		HeldPending:    1, // p1; p2 was approved
+		ForwardPending: 1,
+		Released:       3, Blocked: 1, Held: 2, // legacy keys: all-time
+	}
+	if o.Since == nil || *o.Since != rfc3339(ago(240*time.Hour)) {
+		t.Errorf("since = %v, want %s", o.Since, rfc3339(ago(240*time.Hour)))
+	}
+	o.Since = nil
+	if o != want {
+		t.Errorf("overview = %+v\nwant       %+v", o, want)
+	}
+	// The legacy keys are still top-level numbers, and the new ones are present.
+	var raw map[string]json.RawMessage
+	decode(t, rr, &raw)
+	for _, k := range []string{"since", "windows", "audit_intact", "held_pending", "forward_pending", "released", "blocked", "held"} {
+		if _, ok := raw[k]; !ok {
+			t.Errorf("response has no %q key: %s", k, rr.Body)
+		}
+	}
+}
+
+// An empty log has no start and no counts; since is null.
+func TestOverviewEmptyLog(t *testing.T) {
+	d := newDataFixture(t, 0)
+	rita := d.as("rita", nil)
+	rr := rita.get("/api/overview")
+	var raw map[string]json.RawMessage
+	decode(t, rr, &raw)
+	if string(raw["since"]) != "null" || string(raw["audit_intact"]) != "true" {
+		t.Errorf("empty log: since=%s audit_intact=%s, want null and true", raw["since"], raw["audit_intact"])
+	}
+	var o overviewResponse
+	decode(t, rr, &o)
+	if o.Windows != (overviewWindows{}) || o.Released != 0 || o.Blocked != 0 || o.Held != 0 {
+		t.Errorf("empty log counts = %+v", o)
+	}
+}
+
+// restart builds a second Server over the same store, log and clock, as a
+// restarted gateway would, and routes the fixture's requests to it.
+func (d *dataFixture) restart() {
+	d.t.Helper()
+	srv, err := New(d.opts)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	d.srv = srv
+}
+
+func TestOverviewSameAfterRestart(t *testing.T) {
+	d := newDataFixture(t, 0)
+	now := d.now()
+	d.seedAudit(
+		aEntry("a", "release", now.Add(-time.Hour)),
+		aEntry("b", "hold", now.Add(-2*time.Hour)),
+		aEntry("b", "block", now.Add(-2*time.Hour)),
+		aEntry("c", "release", now.Add(-200*time.Hour)),
+		aEntry("b", "rejected", now.Add(-time.Hour)),
+	)
+	rita := d.as("rita", nil)
+	first := rita.get("/api/overview").Body.String()
+	// More entries while the first server is up, then served again.
+	d.seedAudit(aEntry("d", "hold", now.Add(-time.Minute)), aEntry("d", "approved", now))
+	second := rita.get("/api/overview").Body.String()
+	if first == second {
+		t.Fatal("the new entries were not counted")
+	}
+
+	d.restart()
+	third := d.as("rita2", nil).get("/api/overview").Body.String()
+	if third != second {
+		t.Errorf("overview differs after a restart:\nbefore %s\nafter  %s", second, third)
+	}
+}
+
+func TestOverviewCountsEntriesFromAnotherProcess(t *testing.T) {
+	d := newDataFixture(t, 0)
+	now := d.now()
+	d.seedAudit(aEntry("a", "release", now))
+	rita := d.as("rita", nil)
+	var o overviewResponse
+	decode(t, rita.get("/api/overview"), &o)
+	if o.Windows.All.Released != 1 || o.Windows.All.Approved != 0 {
+		t.Fatalf("before = %+v", o.Windows.All)
+	}
+
+	// `gateway review` / `gateway retry` run as separate processes with their
+	// own handle on the same file.
+	other, err := audit.Open(d.auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	for _, e := range []audit.Entry{aEntry("h", "hold", now), aEntry("h", "approved", now)} {
+		if _, err := other.Append(e); err != nil {
+			t.Fatal(err)
+		}
 	}
 	decode(t, rita.get("/api/overview"), &o)
-	if o.Released != 3 || o.Blocked != 1 || o.Held != 2 || o.HeldPending != 1 || o.ForwardPending != 1 {
-		t.Errorf("overview = %+v", o)
+	if o.Windows.All != (counts{Released: 1, Held: 1, Approved: 1}) || !o.AuditIntact {
+		t.Errorf("after = %+v intact=%v", o.Windows.All, o.AuditIntact)
 	}
-	if _, err := time.Parse(time.RFC3339, o.Since); err != nil {
-		t.Errorf("since = %q", o.Since)
+}
+
+// tamper rewrites one field of the n-th (1-based) line of the audit file
+// without fixing the hash.
+func tamper(t *testing.T, path string, n int) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
+	lines := strings.Split(string(b), "\n")
+	if !strings.Contains(lines[n-1], `"actor":"dev"`) {
+		t.Fatalf("line %d has no actor to change: %s", n, lines[n-1])
+	}
+	lines[n-1] = strings.Replace(lines[n-1], `"actor":"dev"`, `"actor":"eve"`, 1)
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOverviewBrokenLogCountsVerifiedPrefix(t *testing.T) {
+	const marker = "overview audit log not intact"
+
+	t.Run("broken before the server starts", func(t *testing.T) {
+		d := newDataFixture(t, 0)
+		now := d.now()
+		d.seedAudit(
+			aEntry("a", "release", now), aEntry("b", "block", now),
+			aEntry("c", "hold", now), aEntry("d", "release", now),
+		)
+		tamper(t, d.auditPath, 3)
+		d.restart()
+		rita := d.as("rita", nil)
+		for i := 0; i < 3; i++ {
+			var o overviewResponse
+			decode(t, rita.get("/api/overview"), &o)
+			// Entries 1 and 2 verify; 3 and 4 are not counted.
+			if o.AuditIntact || o.Windows.All != (counts{Released: 1, Blocked: 1}) || o.Held != 0 {
+				t.Fatalf("request %d: intact=%v all=%+v held=%d", i, o.AuditIntact, o.Windows.All, o.Held)
+			}
+		}
+		if n := strings.Count(d.logs.String(), marker); n != 1 {
+			t.Errorf("error logged %d times, want once:\n%s", n, d.logs)
+		}
+	})
+
+	t.Run("broken while the server runs", func(t *testing.T) {
+		d := newDataFixture(t, 0)
+		now := d.now()
+		d.seedAudit(aEntry("a", "release", now), aEntry("b", "hold", now))
+		rita := d.as("rita", nil)
+		var o overviewResponse
+		decode(t, rita.get("/api/overview"), &o)
+		if !o.AuditIntact || o.Windows.All != (counts{Released: 1, Held: 1}) {
+			t.Fatalf("before tampering: intact=%v all=%+v", o.AuditIntact, o.Windows.All)
+		}
+		tamper(t, d.auditPath, 2) // the last entry the server consumed
+		d.logs.Reset()
+		for i := 0; i < 3; i++ {
+			decode(t, rita.get("/api/overview"), &o)
+			// Counted entries stay counted; the break is reported.
+			if o.AuditIntact || o.Windows.All != (counts{Released: 1, Held: 1}) {
+				t.Fatalf("request %d: intact=%v all=%+v", i, o.AuditIntact, o.Windows.All)
+			}
+		}
+		if n := strings.Count(d.logs.String(), marker); n != 1 {
+			t.Errorf("error logged %d times, want once:\n%s", n, d.logs)
+		}
+	})
+
+	t.Run("missing file is reported and recovers", func(t *testing.T) {
+		d := newDataFixture(t, 0)
+		d.seedAudit(aEntry("a", "release", d.now()))
+		rita := d.as("rita", nil)
+		var o overviewResponse
+		decode(t, rita.get("/api/overview"), &o)
+		if err := os.Rename(d.auditPath, d.auditPath+".away"); err != nil {
+			t.Fatal(err)
+		}
+		decode(t, rita.get("/api/overview"), &o)
+		if o.AuditIntact || o.Windows.All.Released != 1 {
+			t.Errorf("missing log: intact=%v all=%+v", o.AuditIntact, o.Windows.All)
+		}
+		if err := os.Rename(d.auditPath+".away", d.auditPath); err != nil {
+			t.Fatal(err)
+		}
+		decode(t, rita.get("/api/overview"), &o)
+		if !o.AuditIntact || o.Windows.All.Released != 1 {
+			t.Errorf("restored log: intact=%v all=%+v", o.AuditIntact, o.Windows.All)
+		}
+	})
 }
 
 // --- redaction guard ---

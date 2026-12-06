@@ -544,3 +544,15 @@ was changed.
 - Fix: the test now checks `resolved_by` and `resolution_note` through the
   detail endpoint, as TestApprove does. The assertion still verifies the
   reviewer attribution; nothing was weakened.
+
+## TestOverviewFullMapMergesExistingPush and TestOverviewFullMapForgetsOldestForNewPush (internal/dashboard/overview_test.go), found in review
+
+- Error: `capped totals = {Released:2 Blocked:1 Held:1 ...}, want {Released:2 Blocked:1 Held:0 ...}`, `pushes = 2, want 3`
+  and `after merging p2: {Released:2 Blocked:1 Held:2}, want {Released:1 Blocked:1 Held:2}`.
+- Suspected cause: a bug in `overviewCounts.apply`, found in review, not a test
+  problem. `forget` enforced the push-map cap before the push was looked up, so with the
+  map full a further ref entry of the oldest remembered push evicted that very push and
+  was counted as a new one (double count).
+- Fix: `forget` now only does the time-based pruning; the cap (now the field `cap`) is
+  enforced by `makeRoom`, called only when a new push is inserted. No assertion was
+  weakened; the tests were written against the intended behaviour and failed on the old code first.

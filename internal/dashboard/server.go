@@ -70,8 +70,6 @@ type Data struct {
 	Reviewer *gateway.Reviewer
 	// AuditPath is the audit log file, read (never written) by /api/audit.
 	AuditPath string
-	// Metrics supplies the verdict counters for /api/overview.
-	Metrics *metrics.Registry
 	// HoldExpiry is the configured hold_expiry; zero means holds never expire.
 	HoldExpiry time.Duration
 }
@@ -82,8 +80,8 @@ func (d Data) validate() error {
 	if !d.enabled() {
 		return nil
 	}
-	if d.Reviewer == nil || d.AuditPath == "" || d.Metrics == nil {
-		return errors.New("dashboard: Data needs DB, Reviewer, AuditPath and Metrics together")
+	if d.Reviewer == nil || d.AuditPath == "" {
+		return errors.New("dashboard: Data needs DB, Reviewer and AuditPath together")
 	}
 	return nil
 }
@@ -101,6 +99,7 @@ type Server struct {
 	assets   fs.FS
 	data     Data
 	audit    auditCache
+	counts   *overviewCounts
 	guard    *guard
 	limiter  *authlimit.Limiter
 	metrics  *metrics.Registry
@@ -182,6 +181,17 @@ func New(opts Options) (*Server, error) {
 
 	s.guard = newGuard(s.log)
 	s.audit.path = opts.Data.AuditPath
+	if s.data.enabled() {
+		// Replay the whole log once so the first request is cheap. A bad log
+		// must not stop startup: every request reports audit_intact false.
+		s.counts = newOverviewCounts(s.data.AuditPath, s.log)
+		s.counts.mu.Lock()
+		if err := s.counts.refresh(); err != nil {
+			s.log.Warn("dashboard: overview could not read the whole audit log; "+
+				"counting only the verified entries", "error", err, "entries_counted", s.counts.f.Count())
+		}
+		s.counts.mu.Unlock()
+	}
 	s.router = newRouter(s.apiNotFound)
 	s.router.handle(http.MethodPost, "/api/session", http.HandlerFunc(s.login))
 	s.router.handle(http.MethodGet, "/api/session", s.protect(http.HandlerFunc(s.currentSession)))

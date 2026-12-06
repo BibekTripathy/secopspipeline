@@ -119,11 +119,25 @@ export interface AuditPage {
   entries: AuditListItem[]
 }
 
-export interface Overview {
-  since: string
+export interface VerdictCounts {
   released: number
   blocked: number
   held: number
+  approved: number
+  rejected: number
+  expired: number
+}
+
+export interface Overview {
+  /** Time of the first audit entry; null when the log is empty. */
+  since: string | null
+  windows: { '24h': VerdictCounts; '7d': VerdictCounts; all: VerdictCounts }
+  /** False when the audit log failed verification; counts cover only the verified entries. */
+  audit_intact: boolean
   held_pending: number
   forward_pending: number
+  /** All-time figures, kept for older clients; the page reads `windows`. */
+  released: number
+  blocked: number
+  held: number
 }

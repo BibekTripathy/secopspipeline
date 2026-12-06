@@ -9,7 +9,6 @@ import (
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
-	"github.com/BibekTripathy/SecOpsPipeline/internal/policy"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 )
 
@@ -76,13 +75,6 @@ type holdDetail struct {
 	Findings         []findingView `json:"findings"`
 	Reasons          []string      `json:"reasons"`
 }
-
-// The metrics registry is fed policy verdict strings (gateway.observeScan).
-const (
-	verdictRelease = policy.Release
-	verdictBlock   = policy.Block
-	verdictHold    = policy.Hold
-)
 
 func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
@@ -199,11 +191,13 @@ func (s *Server) showHold(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
-// overview answers GET /api/overview. Verdict counts come from the metrics
-// registry (so they reset when the gateway restarts, which "since" says); the
-// two pending figures come from the store. All are instance-wide.
+// overview answers GET /api/overview. Verdict counts come from the audit log
+// (see overview.go), so they survive restarts and include decisions made by
+// the review and retry CLIs; held_pending and forward_pending come from the
+// store. All are instance-wide. The top-level released, blocked and held are
+// the all-time values, kept for older clients.
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
-	snap := s.data.Metrics.Snapshot()
+	snap := s.counts.snapshot(s.now())
 	held, err := s.data.DB.ListHeldPushes(r.Context(), store.HeldPending)
 	if err != nil {
 		s.log.Error("dashboard: overview holds", "error", err)
@@ -216,14 +210,28 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read the overview")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"since":           rfc3339(snap.StartedAt),
-		"released":        snap.Verdicts[string(verdictRelease)],
-		"blocked":         snap.Verdicts[string(verdictBlock)],
-		"held":            snap.Verdicts[string(verdictHold)],
-		"held_pending":    len(held),
-		"forward_pending": fwd,
+	writeJSON(w, http.StatusOK, overviewResponse{
+		Since:          snap.Since,
+		Windows:        snap.Windows,
+		AuditIntact:    snap.Intact,
+		HeldPending:    len(held),
+		ForwardPending: fwd,
+		Released:       snap.Windows.All.Released,
+		Blocked:        snap.Windows.All.Blocked,
+		Held:           snap.Windows.All.Held,
 	})
+}
+
+// overviewResponse is the JSON of GET /api/overview.
+type overviewResponse struct {
+	Since          *string         `json:"since"`
+	Windows        overviewWindows `json:"windows"`
+	AuditIntact    bool            `json:"audit_intact"`
+	HeldPending    int             `json:"held_pending"`
+	ForwardPending int             `json:"forward_pending"`
+	Released       int             `json:"released"`
+	Blocked        int             `json:"blocked"`
+	Held           int             `json:"held"`
 }
 
 // quarantineExists says whether the hold's objects are still on disk. Once a
