@@ -99,6 +99,13 @@ func (st *sessionStore) refresh(id string, scopes []auth.Scope, repos []string) 
 	}
 }
 
+// clear ends every session.
+func (st *sessionStore) clear() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.byID = map[string]*session{}
+}
+
 func (st *sessionStore) delete(id string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()

@@ -2,7 +2,6 @@ package demo
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,7 +12,16 @@ import (
 
 // ErrResetting is returned by Gate.Enter while a reset is running or waiting
 // to run.
-var ErrResetting = errors.New("demo is resetting; try again in a minute")
+//
+// It is a distinct type with a Resetting method so that internal/gateway can
+// recognise it without importing this package and report its own
+// gateway.ErrResetting.
+var ErrResetting error = resettingError{}
+
+type resettingError struct{}
+
+func (resettingError) Error() string   { return "demo is resetting; try again in a minute" }
+func (resettingError) Resetting() bool { return true }
 
 const (
 	lockFile   = "reset.lock"

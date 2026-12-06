@@ -166,6 +166,10 @@ func (s *Server) decisionError(w http.ResponseWriter, r *http.Request, id string
 		writeCodedError(w, http.StatusBadRequest, err.Error(), codeNoteContainsSecret)
 	case errors.Is(err, gateway.ErrHoldConflict):
 		writeError(w, http.StatusConflict, "this push has already been rejected or expired")
+	case errors.Is(err, gateway.ErrResetting):
+		// Nothing was audited or changed; the reviewer can simply retry.
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusServiceUnavailable, gateway.ErrResetting.Error())
 	case errors.Is(err, gateway.ErrAuditUnavailable):
 		s.log.Error("dashboard decision refused: audit log unavailable",
 			append([]any{"push", id, "user", p.Username, "error", err}, clientip.From(r).LogAttrs()...)...)

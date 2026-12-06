@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
@@ -100,6 +101,7 @@ type Server struct {
 	data     Data
 	audit    auditCache
 	counts   *overviewCounts
+	countsMu sync.Mutex // guards counts, which ResetState replaces
 	guard    *guard
 	limiter  *authlimit.Limiter
 	metrics  *metrics.Registry
@@ -182,15 +184,7 @@ func New(opts Options) (*Server, error) {
 	s.guard = newGuard(s.log)
 	s.audit.path = opts.Data.AuditPath
 	if s.data.enabled() {
-		// Replay the whole log once so the first request is cheap. A bad log
-		// must not stop startup: every request reports audit_intact false.
-		s.counts = newOverviewCounts(s.data.AuditPath, s.log)
-		s.counts.mu.Lock()
-		if err := s.counts.refresh(); err != nil {
-			s.log.Warn("dashboard: overview could not read the whole audit log; "+
-				"counting only the verified entries", "error", err, "entries_counted", s.counts.f.Count())
-		}
-		s.counts.mu.Unlock()
+		s.counts = s.replayCounts()
 	}
 	s.router = newRouter(s.apiNotFound)
 	s.router.handle(http.MethodPost, "/api/session", http.HandlerFunc(s.login))
@@ -204,6 +198,42 @@ func New(opts Options) (*Server, error) {
 	root.Handle("/api/", s.guard.wrap(s.router))
 	s.handler = securityHeaders(root)
 	return s, nil
+}
+
+// replayCounts builds the overview counter over the audit log and replays the
+// whole log once so the first request is cheap. A bad log must not stop
+// startup: every request reports audit_intact false.
+func (s *Server) replayCounts() *overviewCounts {
+	c := newOverviewCounts(s.data.AuditPath, s.log)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.refresh(); err != nil {
+		s.log.Warn("dashboard: overview could not read the whole audit log; "+
+			"counting only the verified entries", "error", err, "entries_counted", c.f.Count())
+	}
+	return c
+}
+
+// ResetState discards everything the server derived from state that a demo
+// reset replaced: it ends every admin session, rebuilds the overview counter
+// over the (now restarted) audit log and drops the audit cache. It is safe to
+// call while requests are in flight.
+func (s *Server) ResetState() {
+	s.sessions.clear()
+	s.audit.reset()
+	if s.data.enabled() {
+		fresh := s.replayCounts()
+		s.countsMu.Lock()
+		s.counts = fresh
+		s.countsMu.Unlock()
+	}
+}
+
+// overviewCounter returns the current overview counter.
+func (s *Server) overviewCounter() *overviewCounts {
+	s.countsMu.Lock()
+	defer s.countsMu.Unlock()
+	return s.counts
 }
 
 // Handler returns the http.Handler to mount. It answers /dashboard/... and

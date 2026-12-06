@@ -26,6 +26,9 @@ type Reviewer struct {
 	// Outbox delivers approved pushes. It must share the Reviewer's database
 	// (Outbox.Store) so the approval and its queue row commit together.
 	Outbox *Outbox
+	// Gate, when set, is entered once at the top of Approve, Reject,
+	// ExpireHold and Expire, for the whole method. Nil in normal mode.
+	Gate Gate
 }
 
 // Pending lists pushes awaiting a decision.
@@ -124,6 +127,11 @@ func (a ApproveResult) Forwarded() bool { return a.Attempted && a.Forward.Result
 // A note is required: both the CLI and the dashboard come through here, so
 // the rule cannot be bypassed by one front end.
 func (r *Reviewer) Approve(ctx context.Context, id string, who ReviewerIdentity, via, note string) (ApproveResult, error) {
+	release, gerr := enter(r.Gate)
+	if gerr != nil {
+		return ApproveResult{PushID: id}, gerr
+	}
+	defer release()
 	res := ApproveResult{PushID: id}
 	note, err := requireNote(who, note, "approved")
 	if err != nil {
@@ -212,6 +220,11 @@ func (r *Reviewer) log() *slog.Logger {
 // Reject discards a held push. Nothing is forwarded. A note is required,
 // for the same reason as in Approve.
 func (r *Reviewer) Reject(ctx context.Context, id string, who ReviewerIdentity, via, note string) error {
+	release, gerr := enter(r.Gate)
+	if gerr != nil {
+		return gerr
+	}
+	defer release()
 	note, err := requireNote(who, note, "rejected")
 	if err != nil {
 		return err
@@ -237,6 +250,11 @@ func (r *Reviewer) Reject(ctx context.Context, id string, who ReviewerIdentity, 
 // ErrAlreadyExpired and writes nothing; an approved or rejected one returns
 // ErrHoldConflict.
 func (r *Reviewer) ExpireHold(ctx context.Context, id string, who ReviewerIdentity, via, note string) error {
+	release, gerr := enter(r.Gate)
+	if gerr != nil {
+		return gerr
+	}
+	defer release()
 	note, err := requireNote(who, note, "expired")
 	if err != nil {
 		return err
@@ -297,6 +315,11 @@ func (r *Reviewer) expireHold(ctx context.Context, h store.HeldPush, byUserID, a
 // the pushes it did resolve together with the error; the next call
 // retries. No note is needed: the system is the actor.
 func (r *Reviewer) Expire(ctx context.Context, age time.Duration) ([]store.HeldPush, error) {
+	release, gerr := enter(r.Gate)
+	if gerr != nil {
+		return nil, gerr
+	}
+	defer release()
 	stale, err := r.DB.PendingHeldPushesOlderThan(ctx, age)
 	if err != nil {
 		return nil, err

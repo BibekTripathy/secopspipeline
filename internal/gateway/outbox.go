@@ -89,12 +89,15 @@ type Outbox struct {
 	Audit   *audit.Log
 	Metrics *metrics.Registry
 	Log     *slog.Logger
+	// Gate, when set, is entered once by Retry for the whole pass. Nil in
+	// normal mode.
+	Gate Gate
 }
 
 // Outbox returns the gateway's outbox. Forwards is nil-safe: with no store
 // the outbox still attempts delivery but cannot queue a retry.
 func (g *Gateway) Outbox() *Outbox {
-	o := &Outbox{Config: g.Config, Pusher: g.Pusher, Audit: g.Audit, Metrics: g.Metrics, Log: g.Log}
+	o := &Outbox{Config: g.Config, Pusher: g.Pusher, Audit: g.Audit, Metrics: g.Metrics, Log: g.Log, Gate: g.Gate}
 	if g.Forwards != nil {
 		o.Store = g.Forwards
 	}
@@ -107,6 +110,10 @@ func (g *Gateway) Outbox() *Outbox {
 // on success, rescheduled with backoff on failure, or marked dead. Untracked
 // (the row could not be written) it just tries once and, on failure, leaves
 // the quarantine repo on disk rather than deleting the only copy.
+//
+// Attempt does NOT enter the Gate: it only ever runs inside an operation
+// that already did (Gateway.Receive, Reviewer.Approve, Outbox.Retry), and a
+// nested Enter could be refused half way through that operation.
 //
 // ctx cancellation is treated as shutdown, not as an upstream failure: the
 // attempt is not counted. Callers that must finish regardless (a push whose
@@ -296,7 +303,15 @@ func (o *Outbox) save(ctx context.Context, row store.PendingForward) {
 // within a repository they go oldest first, and a push waits while an older
 // pending push still has a ref in common with it, so refs never move
 // backwards.
+//
+// With a Gate set, the whole pass runs inside one Enter. A refusal returns
+// ErrResetting with no row touched, no attempt counted and nothing audited.
 func (o *Outbox) Retry(ctx context.Context, f RetryFilter) ([]ForwardOutcome, error) {
+	release, err := enter(o.Gate)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if o.Store == nil {
 		return nil, errors.New("no forward store configured")
 	}
@@ -376,7 +391,9 @@ func (o *Outbox) Run(ctx context.Context, interval time.Duration) {
 	defer ticker.Stop()
 	for {
 		outcomes, err := o.Retry(ctx, RetryFilter{})
-		if err != nil {
+		if errors.Is(err, ErrResetting) {
+			o.Log.Info("forward retry skipped: demo is resetting; waiting for the next tick")
+		} else if err != nil {
 			o.Log.Error("retry forwards", "error", err)
 		}
 		for _, oc := range outcomes {

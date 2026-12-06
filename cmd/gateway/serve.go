@@ -15,6 +15,7 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/baseline"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/dashboard"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/demo"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/hook"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/metrics"
@@ -45,6 +46,14 @@ func runServe(args []string) error {
 	log := newLogger(cfg.Log.Level, cfg.Log.Format)
 	for _, w := range cfg.Warnings() {
 		log.Warn(w)
+	}
+	// Demo mode: refuse to start unless the disk matches the safety rails
+	// (upstreams are bare repos inside data_dir), before anything is opened.
+	if cfg.Demo.Enabled {
+		if err := demo.CheckStartup(cfg); err != nil {
+			return err
+		}
+		log.Warn(demoBanner(cfg))
 	}
 
 	pol := policy.Default()
@@ -104,6 +113,9 @@ func runServe(args []string) error {
 	}
 	defer db.Close()
 
+	// Demo mode only: nil in normal mode, which gets no gate, timer or watcher.
+	dr := newDemoRuntime(cfg, db, log)
+
 	qm, err := quarantine.New(cfg.QuarantineDir(), quarantine.Options{
 		FetchTimeout:     cfg.Upstream.FetchTimeout,
 		FetchMinInterval: cfg.Upstream.FetchMinInterval,
@@ -122,6 +134,19 @@ func runServe(args []string) error {
 		return err
 	}
 	defer auditLog.Close()
+
+	if dr != nil {
+		// First run: start from a known empty state with a demo-reset first
+		// audit entry. Nothing else is running yet, so no gate contention.
+		if did, err := dr.InitialReset(ctx); err != nil {
+			return fmt.Errorf("initial demo reset: %w", err)
+		} else if did {
+			log.Info("demo initialised: no previous epoch found")
+		}
+		// Record the starting epoch, so the watcher only fires for resets
+		// that happen from now on.
+		dr.Watcher.Check()
+	}
 
 	pusher := &upstream.Pusher{
 		SSHKeyPath:     cfg.Upstream.SSHKeyPath,
@@ -183,6 +208,7 @@ func runServe(args []string) error {
 		Metrics:    reg,
 		Log:        log,
 		BinaryPath: binary,
+		Gate:       dr.Gate(),
 	})
 
 	hookSrv := hook.NewServer(cfg.SocketPath(), g.Decide, log)
@@ -228,13 +254,19 @@ func runServe(args []string) error {
 		data := dashboard.Data{
 			DB: db,
 			Reviewer: &gateway.Reviewer{
-				Config: cfg, DB: db, Audit: auditLog, Outbox: g.Outbox(),
+				Config: cfg, DB: db, Audit: auditLog, Outbox: g.Outbox(), Gate: dr.Gate(),
 			},
 			AuditPath:  cfg.AuditLogPath(),
 			HoldExpiry: cfg.HoldExpiry,
 		}
-		if err := mountDashboard(adminMux, cfg.AdminListen, cfg.Dashboard, db, data, reg, log); err != nil {
+		dash, err := mountDashboardServer(adminMux, cfg.AdminListen, cfg.Dashboard, db, data, reg, log)
+		if err != nil {
 			return err
+		}
+		if dr != nil && dash != nil {
+			// A reset replaced the audit chain and everything an admin
+			// session or the overview derived from it.
+			dr.Watcher.OnReset(func(string) { dash.ResetState() })
 		}
 	}
 
@@ -281,7 +313,16 @@ func runServe(args []string) error {
 
 	// Reclaim quarantine repositories from holds nobody reviews.
 	if cfg.HoldExpiry > 0 {
-		go runHoldExpiry(ctx, cfg, db, auditLog, log)
+		go runHoldExpiry(ctx, cfg, db, auditLog, dr.Gate(), log)
+	}
+
+	// Demo mode: reset on schedule, and notice resets done by the CLI.
+	// Later visitor-state callbacks (IP-hash salt, CSRF key, visitor
+	// limiters) register on dr.Watcher the same way the dashboard did above,
+	// before the watcher starts.
+	if dr != nil {
+		go dr.Watcher.Run(ctx, epochPollEvery)
+		go dr.RunTimer(ctx)
 	}
 
 	// Deliver released pushes the upstream has not accepted yet, including
@@ -415,7 +456,7 @@ func newDepsScanner(cfg *config.Config, log *slog.Logger) *deps.Scanner {
 // a push is reclaimed reasonably soon after lapsing without the check
 // itself being frequent.
 func runHoldExpiry(ctx context.Context, cfg *config.Config, db *store.DB,
-	auditLog *audit.Log, log *slog.Logger) {
+	auditLog *audit.Log, gate gateway.Gate, log *slog.Logger) {
 
 	interval := cfg.HoldExpiry / 12
 	if interval < time.Minute {
@@ -426,7 +467,7 @@ func runHoldExpiry(ctx context.Context, cfg *config.Config, db *store.DB,
 	}
 
 	// Expiry only resolves holds, so no Outbox is needed (it is for Approve).
-	reviewer := &gateway.Reviewer{Config: cfg, DB: db, Audit: auditLog}
+	reviewer := &gateway.Reviewer{Config: cfg, DB: db, Audit: auditLog, Gate: gate}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -439,6 +480,10 @@ func runHoldExpiry(ctx context.Context, cfg *config.Config, db *store.DB,
 			// decision could not be recorded, so it must not happen); the
 			// next tick retries them.
 			stale, err := reviewer.Expire(ctx, cfg.HoldExpiry)
+			if errors.Is(err, gateway.ErrResetting) {
+				log.Info("hold expiry skipped: demo is resetting; will retry next tick")
+				continue
+			}
 			if err != nil {
 				log.Error("expire held pushes: holds left pending, will retry next tick",
 					"error", err, "expired_before_failure", len(stale))

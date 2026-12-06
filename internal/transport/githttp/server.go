@@ -9,6 +9,7 @@
 package githttp
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/authlimit"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/clientip"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/metrics"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 )
@@ -267,8 +269,24 @@ func (s *Server) handleAdvertise(w http.ResponseWriter, r *http.Request, repo st
 		return
 	}
 
-	setGitHeaders(w, "application/x-git-receive-pack-advertisement")
+	// The advertisement is buffered so that a refusal (a demo reset) can
+	// still become a 503: nothing is sent until Advertise has succeeded or
+	// failed. A ref advertisement is a few KB.
+	var adv bytes.Buffer
+	err := s.Pushes.Advertise(r.Context(), repo, &adv)
+	if errors.Is(err, gateway.ErrResetting) {
+		s.resetting(w)
+		return
+	}
+	if err != nil {
+		// Nothing useful can be advertised. Say so rather than send a
+		// truncated body that git reports as a protocol error.
+		s.Log.Error("advertise refs", "repo", repo, "error", err)
+		httpError(w, http.StatusInternalServerError, "could not advertise refs")
+		return
+	}
 
+	setGitHeaders(w, "application/x-git-receive-pack-advertisement")
 	if err := writePktLine(w, "# service=git-receive-pack\n"); err != nil {
 		s.Log.Error("write advertisement header", "error", err)
 		return
@@ -277,11 +295,16 @@ func (s *Server) handleAdvertise(w http.ResponseWriter, r *http.Request, repo st
 		s.Log.Error("write advertisement flush", "error", err)
 		return
 	}
-	if err := s.Pushes.Advertise(r.Context(), repo, w); err != nil {
-		// Headers are already sent, so the only honest signal left is to
-		// stop writing and log. Git reports a truncated response.
-		s.Log.Error("advertise refs", "repo", repo, "error", err)
+	if _, err := w.Write(adv.Bytes()); err != nil {
+		s.Log.Error("write advertisement", "repo", repo, "error", err)
 	}
+}
+
+// resetting answers a request refused because the demo is being reset. It is
+// only ever called before any response byte is written.
+func (s *Server) resetting(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "60")
+	httpError(w, http.StatusServiceUnavailable, gateway.ErrResetting.Error())
 }
 
 func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request, id auth.Identity, repo string) {
@@ -327,6 +350,12 @@ func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request, id auth.I
 	// after reading the whole body; that keeps a 413 possible.
 	lw := &lazyWriter{ResponseWriter: w, contentType: "application/x-git-receive-pack-result", tripped: &tripped}
 	err = s.Pushes.Receive(r.Context(), id, repo, body, lw)
+	if errors.Is(err, gateway.ErrResetting) && !lw.sent {
+		// Receive enters the reset gate before reading the body or writing
+		// anything, so the lazyWriter has not started.
+		s.resetting(w)
+		return
+	}
 	switch {
 	case tripped.Load() && !lw.sent:
 		s.tooLarge(w)

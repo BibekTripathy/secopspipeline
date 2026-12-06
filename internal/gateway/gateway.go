@@ -19,6 +19,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -47,6 +48,36 @@ import (
 
 // Version is stamped into SARIF reports. Set at build time via -ldflags.
 var Version = "dev"
+
+// ErrResetting is returned, before anything is touched, by an operation that
+// the demo's reset gate refused because a reset is running or pending. Front
+// ends map it to "try again in a minute" (HTTP 503 with Retry-After).
+var ErrResetting = errors.New("demo is resetting; try again in a minute")
+
+// Gate keeps top-level operations from overlapping a demo reset. Enter
+// returns a release function, or ErrResetting (or any error) when the
+// operation must not start. demo.Gate satisfies it; nil means no gating.
+//
+// Enter exactly once per top-level operation and never nested: a nested Enter
+// is refused if the reset marker appeared after the outer one, which would
+// abort an operation half way.
+type Gate interface {
+	Enter() (release func(), err error)
+}
+
+// enter takes the gate if there is one. A refusal that is a reset is
+// reported as ErrResetting whatever error type the gate used.
+func enter(g Gate) (release func(), err error) {
+	if g == nil {
+		return func() {}, nil
+	}
+	release, err = g.Enter()
+	var r interface{ Resetting() bool }
+	if err != nil && errors.As(err, &r) && r.Resetting() {
+		return nil, ErrResetting
+	}
+	return release, err
+}
 
 // HeldStore persists pushes awaiting review. It is an interface so the
 // gateway does not depend on the whole store package.
@@ -84,6 +115,10 @@ type Gateway struct {
 	Metrics *metrics.Registry
 	// BinaryPath is this executable, installed as the pre-receive hook.
 	BinaryPath string
+	// Gate, when set, is entered once for the whole of Advertise and of
+	// Receive (the push, its hook decision and its forward attempt). Nil in
+	// normal mode.
+	Gate Gate
 
 	// inflight tracks pushes between the HTTP handler creating a quarantine
 	// and the hook asking about it. The hook only knows a push id, so this
@@ -114,6 +149,11 @@ func New(g *Gateway) *Gateway {
 // Advertise implements githttp.PushHandler. It advertises the refs the
 // upstream mirror already has, so the client sends only new objects.
 func (g *Gateway) Advertise(ctx context.Context, repo string, w io.Writer) error {
+	release, err := enter(g.Gate)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if g.upstreamURL(repo) == "" {
 		return fmt.Errorf("repo %q has no upstream configured", repo)
 	}
@@ -135,7 +175,16 @@ func (g *Gateway) Advertise(ctx context.Context, repo string, w io.Writer) error
 }
 
 // Receive implements githttp.PushHandler: quarantine, let git run, forward.
+//
+// With a Gate set it is entered first, before the body is read or anything
+// touches disk, and held until the push (including the synchronous forward
+// attempt) is completely recorded. A refusal returns ErrResetting.
 func (g *Gateway) Receive(ctx context.Context, id auth.Identity, repo string, body io.Reader, w io.Writer) error {
+	release, err := enter(g.Gate)
+	if err != nil {
+		return err
+	}
+	defer release()
 	// Defense in depth: the transport already rejects unconfigured repos,
 	// but nothing may touch disk for one.
 	if g.upstreamURL(repo) == "" {

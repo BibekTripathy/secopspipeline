@@ -38,18 +38,28 @@ func shouldMountDashboard(adminListen string, cfg config.DashboardConfig) (mount
 func mountDashboard(mux *http.ServeMux, adminListen string, cfg config.DashboardConfig,
 	db *store.DB, data dashboard.Data, reg *metrics.Registry, log *slog.Logger) error {
 
+	_, err := mountDashboardServer(mux, adminListen, cfg, db, data, reg, log)
+	return err
+}
+
+// mountDashboardServer is mountDashboard returning the server it mounted, or
+// nil when the rules above left the dashboard off. serve needs it to register
+// the dashboard's demo-reset callback.
+func mountDashboardServer(mux *http.ServeMux, adminListen string, cfg config.DashboardConfig,
+	db *store.DB, data dashboard.Data, reg *metrics.Registry, log *slog.Logger) (*dashboard.Server, error) {
+
 	mount, warning := shouldMountDashboard(adminListen, cfg)
 	if warning != "" {
 		log.Warn(warning)
 	}
 	if !mount {
-		return nil
+		return nil, nil
 	}
 	srv, err := dashboard.New(dashboard.Options{Auth: db, Log: log, Config: cfg, Data: data, Metrics: reg})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	githttp.MountDashboard(mux, srv.Handler())
 	log.Info("reviewer dashboard enabled", "url_path", "/dashboard/", "allow_remote", cfg.AllowRemote)
-	return nil
+	return srv, nil
 }

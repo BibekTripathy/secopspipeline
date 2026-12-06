@@ -197,7 +197,7 @@ func (s *Server) showHold(w http.ResponseWriter, r *http.Request) {
 // store. All are instance-wide. The top-level released, blocked and held are
 // the all-time values, kept for older clients.
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
-	snap := s.counts.snapshot(s.now())
+	snap := s.overviewCounter().snapshot(s.now())
 	held, err := s.data.DB.ListHeldPushes(r.Context(), store.HeldPending)
 	if err != nil {
 		s.log.Error("dashboard: overview holds", "error", err)

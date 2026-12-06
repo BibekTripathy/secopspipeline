@@ -50,6 +50,9 @@ func runReview(args []string) error {
 		Config: cfg,
 		DB:     db,
 		Audit:  auditLog,
+		// In demo mode this keeps a decision from overlapping a reset run
+		// by another process; nil otherwise.
+		Gate: demoGate(cfg),
 		// Approvals are delivered through the same outbox as released
 		// pushes, so a failed forward is retried by `gateway retry` or the
 		// running gateway.

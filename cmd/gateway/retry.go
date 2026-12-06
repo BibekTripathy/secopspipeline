@@ -47,6 +47,7 @@ func runRetry(args []string) error {
 		},
 		Audit: auditLog,
 		Log:   newLogger(cfg.Log.Level, cfg.Log.Format),
+		Gate:  demoGate(cfg),
 	}
 	return retryForwards(ctx, os.Stdout, ob, gateway.RetryFilter{PushID: *pushID, IncludeDead: *all})
 }

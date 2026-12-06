@@ -578,3 +578,13 @@ was changed.
 - Fix: the test now sets `cfg.Demo.ResetInterval = 6 * time.Hour` so the
   12:00 expectation describes the configuration under test. The assertion
   itself was not changed or loosened.
+
+## TestAdvertiseAndReceiveRefusedBeforeTouchingDisk (internal/gateway/gate_test.go), first run
+
+- Error: `gate_test.go:71: refused operations created 2 entries under the quarantine root`.
+- Suspected cause: the test was wrong, not the gate. `quarantine.New` itself
+  lays out two subdirectories under the root, so asserting the root is empty
+  failed before any refused call mattered.
+- Fix: none to the implementation. The test now snapshots the tree after
+  `quarantine.New` and asserts the refused Advertise and Receive leave it
+  identical. The assertion got stricter (no new path of any kind), not weaker.

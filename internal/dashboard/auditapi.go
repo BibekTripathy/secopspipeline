@@ -53,6 +53,13 @@ func (c *auditCache) load() ([]audit.Entry, error, error) {
 	return entries, verr, nil
 }
 
+// reset forgets the last walk, so the next load reads the log afresh.
+func (c *auditCache) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.loaded, c.size, c.mtime, c.entries, c.verr = false, 0, time.Time{}, nil, nil
+}
+
 type auditVerification struct {
 	OK      bool    `json:"ok"`
 	Entries int     `json:"entries"`
