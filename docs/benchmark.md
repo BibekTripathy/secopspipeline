@@ -71,7 +71,9 @@ contain a credential, but each one paid for ten pattern passes, several of
 them case-insensitive. Each rule now carries a set of required lowercase
 literals (`akia`, `ghp_`, `private key`, …) checked with `bytes.Contains`
 against a reused lowercase buffer, so the common case costs one scan of
-the line and no allocation.
+the line and no allocation. (That is the prefilter as it was when these
+numbers were taken. It has since been replaced by a single Aho-Corasick
+automaton; see [the prefilter section](#prefilter-one-automaton-instead-of-a-literal-search-per-rule).)
 
 The prefilter is the riskier of the two changes: a wrong literal makes a
 rule silently stop firing, which is the worst failure a secret scanner
@@ -80,6 +82,96 @@ its own prefilter over a sample set, `TestEveryRuleHasAPrefilter` stops a
 new rule from quietly skipping one, and the
 [detection corpus](detection-report.md) confirms the end-to-end rate is
 unchanged at 100% with 0 false positives.
+
+## Prefilter: one automaton instead of a literal search per rule
+
+The per-rule `bytes.Contains` check above was replaced by one Aho-Corasick
+automaton ([`github.com/coregx/ahocorasick`](https://github.com/coregx/ahocorasick)
+v0.3.1) built over every rule's literals. One pass over the lowercased line
+reports which literals are present, and so which rules may match. The old
+check survives as `Rule.mayMatch`, the oracle the tests compare the
+automaton against.
+
+**Setup.** Intel Xeon @ 2.10 GHz, 4 cores (`nproc` = 4, `GOMAXPROCS`
+unset so 4), Go 1.27.4, linux/amd64, nothing else running. "Before" is
+`72419fc`, "after" is `c314361` (the prefilter change is `01f9e98`; the
+commit on top of it is an unrelated demo log-order fix). The push suite
+(`make bench`) was run 10 times at each commit, alternating which went
+first each round so drift hits both equally, then compared with
+`benchstat`. The micro-benchmark compares the two implementations inside
+one binary, `-count=10`. Every `±` below is benchstat's variation across
+those 10 runs; a delta is reported only when benchstat's p-value is
+below 0.05, otherwise it is "~", meaning no measurable change.
+
+### Prefilter alone
+
+`BenchmarkPrefilter` (`internal/scanner/secrets/prefilter_bench_test.go`)
+times only the question "which rules can match this line", over fixed
+line sets, with the lowercasing outside the timed loop. `naive` is the old
+loop over `DefaultRules` calling `mayMatch`; `automaton` is
+`defaultPrefilter.candidates`. Times are per pass over the whole line set.
+Compare the two with `benchstat -col /impl`.
+
+| Line set | Naive | Automaton | Delta | p |
+|---|---:|---:|---:|---|
+| `source` (~50 Go/YAML/JS lines, no credentials) | 20.2 µs ± 9% | 4.74 µs ± 4% | **-76.5%** | 0.000 |
+| `nomatch` (12 lines with no literal) | 5.13 µs ± 6% | 0.88 µs ± 14% | **-82.9%** | 0.000 |
+| `hits` (8 lines with 2-4 literals each) | 5.28 µs ± 11% | 2.48 µs ± 7% | **-53.0%** | 0.000 |
+| `long` (one 4 KB minified line) | 17.8 µs ± 7% | 10.2 µs ± 4% | **-42.6%** | 0.000 |
+| `nonascii` (UTF-8 heavy lines) | 3.22 µs ± 13% | 1.28 µs ± 4% | **-60.3%** | 0.000 |
+| geomean | 7.93 µs | 2.67 µs | **-66.4%** | |
+
+Throughput on the same sets goes from roughly 90-220 MiB/s to 220-540
+MiB/s. The automaton is not allocation-free: it allocates on lines where
+it finds literals (13 allocations per pass over `source`, 21 over `hits`,
+none over `nomatch`), where the naive loop never allocated.
+
+### Whole pushes
+
+| Benchmark | Before | After | Delta | p |
+|---|---:|---:|---:|---|
+| `Scan` 1 file, 4 KB | 8.17 ms ± 6% | 8.05 ms ± 7% | ~ | 0.28 |
+| `Scan` 10 files, 4 KB | 10.5 ms ± 7% | 9.32 ms ± 8% | **-11.3%** | 0.005 |
+| `Scan` 50 files, 8 KB | 25.5 ms ± 16% | 18.7 ms ± 12% | **-26.5%** | 0.000 |
+| `Scan` 200 files, 8 KB | 77.8 ms ± 14% | 47.0 ms ± 9% | **-39.6%** | 0.000 |
+| `Scan` 500 files, 16 KB | 279 ms ± 5% | 142 ms ± 9% | **-49.2%** | 0.000 |
+| `Scan` 50 files, 256 KB | 317 ms ± 11% | 139 ms ± 8% | **-56.3%** | 0.000 |
+| `Describe` (all six shapes) | 6.1-7.4 ms | 6.0-7.5 ms | ~ | 0.25-0.85 |
+| `ScanWorkers` 1 / 2 / 4 / 8 workers | 61.5-64.6 ms | 35.8-36.4 ms | **-41.8 / -40.5 / -41.4 / -44.6%** | 0.000 |
+| secrets `ScanContent` (64 KB) | 1.30 ms ± 7% (48.0 MiB/s) | 0.46 ms ± 13% (135 MiB/s) | **-64.4%** | 0.000 |
+
+Memory per operation is unchanged (B/op and allocs/op within 0.1% on every
+benchmark).
+
+### Reading the numbers
+
+The prefilter itself is clearly faster, 43-83% less time per line set, and
+that carries through: on this corpus `ScanContent` is about 2.8x faster
+and a 500-file push takes half the time. The gain is **not** small here,
+because on source-like text almost no line contains a literal, so almost no
+regex runs. A CPU profile of `BenchmarkSecretsScanContent` after the change
+shows no meaningful `regexp` time; it is spent in the automaton itself
+(about a third), the per-line loop (15%), the base64-run scan
+(`matcher.encoded`, 12%), lowercasing (8%) and line splitting and string
+conversion (about 12%).
+
+What that means for the limits of this result:
+
+- The benchmark corpus is synthetic source-like text. Real code that
+  mentions `token`, `auth` or `secret` on many lines (the generic-assignment
+  rule has eleven literals, all common words) sends more lines to the
+  regexes, and the gain shrinks toward the `hits` row of the
+  micro-benchmark, about half the prefilter time. Regex time on candidate
+  lines is exactly what this change does not touch.
+- Small pushes do not benefit. A 1-file push is ~8 ms, of which `describe`
+  (three `git` spawns) is ~6 ms, flat and unchanged: no measurable change
+  at one file, about 11% at ten.
+- The per-line cost is now dominated by things other than the "does this
+  rule apply" check, so the next gain, if one is needed, is not in the
+  prefilter.
+- It does not change what is detected. The tests compare the automaton to
+  the old `mayMatch` for every rule, and the detection corpus is unchanged.
+- It does not reduce memory or allocations per push.
 
 ## Cost of reporting skips and decoding base64
 

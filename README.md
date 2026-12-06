@@ -217,10 +217,11 @@ git's own packfile handling are excluded):
 
 | 1 file, 4 KB | 50 files, 8 KB | 200 files, 8 KB | 500 files, 16 KB |
 |---:|---:|---:|---:|
-| 6.8 ms | 16.9 ms | 45.7 ms | 176 ms |
+| 8.0 ms | 18.7 ms | 47.0 ms | 142 ms |
 
-Measured on an AMD Ryzen 7 7435HS; see [the benchmark](docs/benchmark.md) for
-the full table and setup, and reproduce with `make bench`.
+Measured on an Intel Xeon @ 2.10 GHz (4 cores), median of 10 runs, with the
+Aho-Corasick prefilter; see [the benchmark](docs/benchmark.md) for the full
+table, the before/after comparison and setup, and reproduce with `make bench`.
 
 Writing these benchmarks found two problems that made the 200- and 500-file
 pushes 21× and 18× slower than they are now: a `git` process spawn per changed
@@ -234,7 +235,7 @@ The current release is **v0.2.0**. On top of the core gateway it adds the
 reviewer web dashboard and credential verification for GitHub, Slack and AWS
 (off by default).
 
-The MVP is complete and tested: 567 test functions across 26 packages,
+The MVP is complete and tested: 818 test functions across 30 packages,
 including an end-to-end suite that drives a real `git push`.
 
 <!-- counted with: grep -rhE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | wc -l  and  grep -rlE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | xargs -n1 dirname | sort -u | wc -l  (top-level Test functions, TestMain excluded; packages containing at least one) -->
