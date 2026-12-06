@@ -41,7 +41,8 @@ func (w *Watcher) OnReset(fn func(epoch string)) {
 }
 
 // Check reads the epoch once and runs the callbacks if it changed since the
-// last Check. It reports whether a reset was observed. Calls are serialised,
+// last Check. It logs "demo reset observed" before any callback runs, then
+// reports whether a reset was observed. Calls are serialised,
 // so a poll and a direct call after an in-process reset cannot run the
 // callbacks twice for one epoch.
 func (w *Watcher) Check() bool {
@@ -60,10 +61,12 @@ func (w *Watcher) Check() bool {
 		return false
 	}
 	w.last = epoch
+	// Log before the callbacks: their effects (ended sessions, rebuilt state)
+	// are visible to others, so the observation must already be on record.
+	w.log.Info("demo reset observed", "epoch", epoch)
 	for _, fn := range w.cbs {
 		fn(epoch)
 	}
-	w.log.Info("demo reset observed", "epoch", epoch)
 	return true
 }
 

@@ -1,11 +1,44 @@
 package demo
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
+
+// A callback's effect (ending sessions, say) can be seen by others while the
+// callback runs, so the observation must be logged before callbacks run.
+func TestWatcherLogsResetBeforeCallbacks(t *testing.T) {
+	dir := t.TempDir()
+	if err := storeEpoch(dir, "e1"); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	w := NewWatcher(dir, slog.New(slog.NewTextHandler(&logs, nil)))
+	ran, logged := false, false
+	w.OnReset(func(string) {
+		ran = true
+		logged = strings.Contains(logs.String(), "demo reset observed")
+	})
+
+	w.Check()
+	if err := storeEpoch(dir, "e2"); err != nil {
+		t.Fatal(err)
+	}
+	if !w.Check() {
+		t.Fatal("Check did not observe the new epoch")
+	}
+	if !ran {
+		t.Fatal("callback did not run")
+	}
+	if !logged {
+		t.Errorf("callback ran before %q was logged; log = %q", "demo reset observed", logs.String())
+	}
+}
 
 func TestWatcherFiresOncePerNewEpochInOrder(t *testing.T) {
 	dir := t.TempDir()

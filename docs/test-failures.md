@@ -668,10 +668,32 @@ was changed.
   saturated every core. The change under test then (Aho-Corasick prefilter
   wiring in internal/scanner/secrets) does not touch demo reset, the dashboard
   or the audit reader.
-- Suspected cause: a timing race in the test or in the demo reset path (the
-  audit file is replaced while the dashboard reader holds a read offset), made
-  likely by CPU starvation, not a scanner regression.
-- Result: passes in isolation (`-race -count=3`) and in two full
-  `go test -race -count=1 ./...` runs on an idle machine. Not fixed here: the
-  root cause is outside this change and was not reproduced without load. No
-  assertion was changed. Needs its own investigation if it recurs.
+- Suspected cause: a bug in the production code, not the test. `Watcher.Check`
+  in `internal/demo/watcher.go` ran every reset callback before it logged
+  `demo reset observed`. The first callback that does real work,
+  `dash.ResetState` (cmd/gateway/serve.go), ends the admin sessions before it
+  rebuilds anything, so the test saw the 401 while the log line was not yet
+  written. The test then read the log at once, and under CPU load that window
+  was wide enough to lose the race.
+  The `audit log shrank` line in the captured log is not the cause. It is a
+  transient message. The CLI reset rewrites the audit log to a restarted chain
+  before serve's watcher notices (it polls every 2s, `epochPollEvery` in
+  cmd/gateway/demo_runtime.go). The overview counter (internal/dashboard
+  overview.go) follows the log by offset, so its next refresh fails with "size
+  below read offset" and that error is logged once. The counter is then
+  replaced: `ResetState` runs `replayCounts()` over the new log and swaps
+  `s.counts`, so no later request sees the broken follower. The window is the
+  time between the CLI reset and the watcher's next poll plus callback, at most
+  about 2s. The line was produced by the test's own `/api/overview` polling in
+  that window, most likely, since the overview is only read by that route. It
+  did not cause the missed log line.
+- Fix: `Watcher.Check` logs `demo reset observed` before it runs the callbacks
+  (internal/demo/watcher.go). The regression test
+  `TestWatcherLogsResetBeforeCallbacks` (internal/demo/watcher_test.go) records
+  whether the line is already logged when a callback runs. It fails on the old
+  order and passes with the fix. No assertion in test/e2e/demo_reset_test.go
+  was changed or loosened.
+- Result: `go test -race -count=3 -run 'TestDemoReset' ./test/e2e/` passes, and
+  `go test -race -count=1 ./internal/demo/...` passes. The load-only failure
+  was not reproduced here. The log line is now written before the sessions are
+  ended, so the test's log check holds whenever the 401 is seen.
