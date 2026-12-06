@@ -1,0 +1,44 @@
+# Policy for the public demo (docs/demo.md). The landing page offers three
+# pushes; this is what each one triggers.
+#
+#   1. A clean commit: no findings, so the default applies -> release. The
+#      push reaches the demo's upstream repository.
+#   2. AWS's documented example access key id: secrets finding
+#      `aws-access-key-id` -> only "hold-any-secret" matches -> hold. The push
+#      waits for a visitor to approve or reject it on /demo/holds.
+#   3. AWS's documented example secret access key, written as an assignment:
+#      secrets finding `aws-secret-access-key` -> "block-aws-secret-key" ->
+#      block. The strictest matching rule wins, so a push with both 2 and 3
+#      is blocked.
+#
+# Rule order does not change the outcome. Nothing is verified against AWS:
+# every verify provider is off in gateway.yaml.
+version: 1
+
+default: release
+
+# A crashing scanner must not become a bypass.
+fail_closed: true
+
+rules:
+  - name: block-aws-secret-key
+    scanner: secrets
+    rule_id: aws-secret-access-key
+    action: block
+
+  # Any other secrets finding, at any severity (no min_severity set).
+  - name: hold-any-secret
+    scanner: secrets
+    action: hold
+
+  # Keep the usual behaviour for infrastructure files. Dependencies are not
+  # scanned (scan.dependencies is off: it needs the network).
+  - name: critical-infrastructure-change
+    scanner: iac
+    min_severity: critical
+    action: block
+
+  - name: risky-infrastructure-change
+    scanner: iac
+    min_severity: high
+    action: hold

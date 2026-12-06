@@ -1,0 +1,84 @@
+# Gateway config for the public demo (docs/demo.md).
+#
+# Every key here must exist in internal/config: unknown keys fail to load.
+# Demo mode refuses to start unless every upstream is a local bare repository
+# inside data_dir, no scan.verify provider is enabled, and admin_listen is
+# loopback. A test (internal/demo/deploy_config_test.go) keeps this file
+# passing those checks.
+
+listen: 0.0.0.0:8080          # public listener; cloudflared connects here
+admin_listen: 127.0.0.1:9090  # loopback INSIDE the container; never routed
+data_dir: /data
+policy_file: /etc/gateway/policy.yaml
+
+# Held pushes older than this are reclaimed. Keep it at or under
+# demo.reset_interval; the reset wipes every hold anyway.
+hold_expiry: 6h
+
+demo:
+  enabled: true
+  public_url: https://gateway.bibektripathy.com
+  reset_interval: 6h          # wipes on UTC 00/06/12/18
+  reset_wait: 10m             # how long a reset waits for pushes in flight
+  caps:                       # the defaults, written out
+    max_push_bytes: 5242880           # 5 MiB per push
+    pushes_per_ip_per_minute: 6
+    push_burst: 3
+    decisions_per_ip_per_minute: 10   # approve/reject per visitor
+    max_held_pushes: 50
+    max_upstream_refs: 200
+
+repos:
+  demo/playground:
+    # A bare repository the gateway creates on first start, inside data_dir.
+    # Released pushes land here and nowhere else.
+    url: /data/upstream/playground.git
+    demo: true
+
+server:
+  # !!! REPLACE THIS BEFORE DEPLOYING !!!
+  # Put the subnet of the docker network shared with cloudflared (or just
+  # cloudflared's own /32 if you pin its address):
+  #   docker network inspect <net> -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'
+  # Only a direct peer inside this list is believed when it sends
+  # CF-Connecting-IP. Any other container on that network could otherwise
+  # claim any visitor address. 172.30.0.0/24 is a placeholder, not a default.
+  trusted_proxies:
+    - 172.30.0.0/24
+  client_ip_header: CF-Connecting-IP
+
+scan:
+  # CPU protection: one scanner at a time, and a short deadline.
+  workers: 1
+  timeout: 60s
+  max_push_bytes: 5242880     # equal to demo.caps.max_push_bytes
+  iac: true
+  # Visitors' secrets must never leave the machine. Demo mode refuses to
+  # start if any of these is true.
+  verify:
+    github:
+      enabled: false
+    slack:
+      enabled: false
+    aws:
+      enabled: false
+
+limits:
+  max_concurrent_pushes: 2    # extra pushes get 503 with Retry-After
+  pushes_per_minute: 30       # per user; all visitors share one reserved user
+  push_burst: 10
+  auth_failures:              # the defaults, written out
+    free_attempts: 20
+    base_delay: 1s
+    max_delay: 15m
+    forget_after: 1h
+    max_tracked_ips: 10000
+    global_failures_per_minute: 0
+
+dashboard:
+  enabled: true
+  allow_remote: false         # loopback only, inside the container
+
+log:
+  format: json
+  level: info

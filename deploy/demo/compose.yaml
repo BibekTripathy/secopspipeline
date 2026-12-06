@@ -1,0 +1,105 @@
+# Public "try to leak a secret" demo, served at https://gateway.bibektripathy.com
+# through an EXISTING cloudflared container.
+#
+# This stack is separate from any real gateway: its own container, its own
+# volume, its own config. It publishes NO host ports; the only way in is
+# cloudflared, over the shared docker network below. Runbook: docs/demo.md.
+#
+#   CLOUDFLARED_NETWORK=cloudflared docker compose up -d --build
+#
+# With Dockge, put this directory in the stacks directory and set
+# CLOUDFLARED_NETWORK in the stack's .env.
+
+name: gateway-demo
+
+services:
+  gateway-demo:
+    container_name: gateway-demo
+
+    # Built from this repository by default, because the demo needs code that
+    # may not be in a published image yet (the build context is the repo root).
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        VERSION: demo
+    # Once an image containing demo mode is published (on a v* tag or a push
+    # to main, see docs/operations.md "Tags"), you can drop `build:` and use
+    # one instead. Pin a tag rather than `latest`:
+    # image: ghcr.io/bibektripathy/secopspipeline:<tag>
+
+    # The image ENTRYPOINT is `tini -- gateway`, so this is gateway's argv.
+    command: ["serve", "-config", "/etc/gateway/gateway.yaml"]
+
+    volumes:
+      # Config is read-only: a compromised process cannot rewrite its policy.
+      - ./gateway.yaml:/etc/gateway/gateway.yaml:ro
+      - ./policy.yaml:/etc/gateway/policy.yaml:ro
+      # Database, quarantine repos, audit log and the demo's upstream repo.
+      # Its own volume: never share it with a real instance, because a demo
+      # reset wipes it.
+      - gateway-demo-data:/data
+
+    # The image's gateway user, stated explicitly so a changed default cannot
+    # silently run the demo as root.
+    user: "10001:10001"
+
+    # Nothing in the container filesystem can be modified. git needs a
+    # writable HOME and /tmp, so those are small in-memory mounts that vanish
+    # on restart. /data is the only persistent writable path.
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /home/gateway:size=64m,uid=10001,gid=10001,mode=0700
+
+    # No capabilities, and no way to gain any.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    # Resource ceilings so abuse cannot take the laptop down (it has a
+    # thermal-shutdown history). One CPU, 512 MB with no swap beyond it, and
+    # a cap on processes so a fork bomb in a scanner or git cannot spread.
+    pids_limit: 256
+    cpus: "1.0"
+    mem_limit: 512m
+    memswap_limit: 512m
+
+    restart: unless-stopped
+
+    # The admin listener is bound to 127.0.0.1 INSIDE the container, so only
+    # the container itself can reach it; this is that check.
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+    # Bounded logs: at most 5 files of 10 MB, so traffic cannot fill the disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+    environment:
+      TZ: UTC
+
+    # NO `ports:` on purpose. cloudflared reaches the public listener as
+    # http://gateway-demo:8080 over the shared network. The admin listener
+    # (9090) is bound to 127.0.0.1 inside the container, so it is not
+    # reachable from that network or from anywhere else.
+    networks:
+      - cloudflared
+
+networks:
+  cloudflared:
+    # The existing network cloudflared is attached to. Override the name in
+    # .env or the shell: CLOUDFLARED_NETWORK=<name>.
+    external: true
+    name: ${CLOUDFLARED_NETWORK:-cloudflared}
+
+volumes:
+  gateway-demo-data:
