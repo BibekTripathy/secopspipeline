@@ -55,7 +55,14 @@ func init() {
 		}
 		DefaultRules[i].literals = lits
 	}
+	var err error
+	if defaultPrefilter, err = newPrefilter(DefaultRules); err != nil {
+		panic("secrets: building default prefilter: " + err.Error())
+	}
 }
+
+// defaultPrefilter is the prefilter for DefaultRules, built by init.
+var defaultPrefilter *prefilter
 
 // mayMatch reports whether a lowercased line could possibly match. A rule
 // with no prefilter always runs.
