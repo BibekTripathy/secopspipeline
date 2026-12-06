@@ -27,6 +27,7 @@ const testHost = "gw.test"
 type fixture struct {
 	t     *testing.T
 	db    *store.DB
+	path  string // the store's SQLite file, for tests that need a raw write
 	srv   *Server
 	logs  *bytes.Buffer
 	mu    sync.Mutex
@@ -54,13 +55,14 @@ func newFixture(t *testing.T, cfg config.DashboardConfig) *fixture {
 // tests add their dependencies there).
 func newFixtureWith(t *testing.T, cfg config.DashboardConfig, mutate func(*Options)) *fixture {
 	t.Helper()
-	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "gateway.db"))
+	dbPath := filepath.Join(t.TempDir(), "gateway.db")
+	db, err := store.Open(context.Background(), dbPath)
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
 
-	f := &fixture{t: t, db: db, logs: &bytes.Buffer{}, clock: time.Now()}
+	f := &fixture{t: t, db: db, path: dbPath, logs: &bytes.Buffer{}, clock: time.Now()}
 	if cfg.SessionTTL == 0 {
 		cfg.SessionTTL = 8 * time.Hour
 	}
