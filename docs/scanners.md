@@ -282,18 +282,55 @@ alone, and **only one level** is unwrapped. A blob wrapped over several lines
 found. Long identifiers and hashes that happen to be valid base64 decode to
 non-text and are discarded.
 
-### Performance
+### Prefilter: Aho-Corasick
 
-The rule set is preceded by a literal prefilter — each rule declares lowercase
-substrings a matching line must contain (`akia`, `ghp_`, `private key`),
-checked with `bytes.Contains` against a reused buffer. Almost no line of
-almost any file can contain a credential, so the common case costs one scan of
-the line and no allocation. This is worth 10× ([benchmark](benchmark.md)).
+Each rule declares lowercase literals, and a line can match the rule only if it
+contains one of them (`akia`, `ghp_`, `private key`). All literals of all rules
+go into one Aho-Corasick automaton. Each line is lowercased (ASCII only, into a
+reused buffer) and scanned once. The rules whose literals were found are the
+candidates, together with any rule that has no literals, which always runs.
+Only the candidates' regexes run, in rule order, so the findings and their
+order are exactly what they were before the prefilter.
 
-The risk is that a wrong literal makes a rule **silently stop firing** — the
-worst failure a secret scanner has. Three guards: a test checks every rule's
-pattern against its own prefilter, another refuses a rule without one, and the
-[detection corpus](detection-report.md) confirms the end-to-end rate.
+Matching must report **every** literal present, including ones that overlap or
+sit inside another. A leftmost or non-overlapping search stops at the first
+literal it consumes, so a rule can be skipped silently. In `akiaws`, `akia`
+(`aws-access-key-id`) and `aws` (`aws-secret-access-key`) share the `a` at
+position 3; a non-overlapping search reports only one of them.
+
+The library is [`github.com/coregx/ahocorasick`](https://github.com/coregx/ahocorasick)
+v0.3.1: MIT, pure Go, no cgo, no dependencies. It was chosen over
+`cloudflare/ahocorasick` (no tagged release; its plain `Match` mutates shared
+state, so concurrent use needs its locked variant) and `BobuSumisu/aho-corasick`
+(no release since 2020). This one is maintained, has a documented overlapping
+search, is read-only after build so concurrent scans need no locks, and does not
+allocate on a line with no literal. It does not need case folding, because the
+line is lowercased first. It sits behind a small `literalSet` interface in
+`internal/scanner/secrets/literalset.go`, the only file that names the library,
+so it can be replaced without touching the scanner or the tests. If the
+automaton cannot be built, every rule runs on every line.
+
+A wrong literal is the worst failure a secret scanner has: a rule that silently
+stops firing. The guards:
+
+- The old per-rule check, `Rule.mayMatch` (`bytes.Contains` per literal), is
+  kept in `prefilter_oracle_test.go` as the test oracle.
+- `FuzzMatchesNaive` requires the automaton to select exactly the rules the
+  oracle selects, for `DefaultRules` and for a synthetic rule set with
+  overlapping and nested literals.
+- `TestPrefiltersDoNotHideMatches` checks that a line a rule's pattern matches
+  is a candidate of that rule. `TestEveryRuleHasAPrefilter` requires every
+  default rule to declare literals, since a rule without them pays the full
+  regex cost on every line.
+- The [detection corpus](detection-report.md) confirms the end-to-end rate.
+
+The cost is measured in the [benchmark](benchmark.md#prefilter-one-automaton-instead-of-a-literal-search-per-rule).
+The prefilter alone takes 43-83% less time per line set, and secrets
+`ScanContent` goes from 48 to 135 MiB/s. A 500-file push takes about half the
+time. A 1-file push shows no measurable change, because `git` process spawns
+dominate it. On code where many lines contain common words such as `token`,
+`auth` or `secret`, more lines reach the regexes, which this does not touch, and
+the gain shrinks.
 
 ---
 
