@@ -107,3 +107,32 @@ func TestNilResolverNoAnonymiser(t *testing.T) {
 		t.Fatalf("info = %+v", info)
 	}
 }
+
+func TestLimitKey(t *testing.T) {
+	r, err := New([]string{"10.0.0.0/8"}, "CF-Connecting-IP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf := hdr{"CF-Connecting-IP", "203.0.113.77"}
+
+	// Without an anonymiser the key is authlimit's, exactly as before.
+	for _, tc := range []struct{ remote, want string }{
+		{"198.51.100.20:5000", "198.51.100.20"},
+		{"[2001:db8:1:2:3::5]:5000", "2001:db8:1:2::/64"},
+		{"not-an-address", "unknown"},
+	} {
+		if got := r.Resolve(req(tc.remote)).LimitKey(); got != tc.want {
+			t.Errorf("LimitKey(%s) = %q, want %q", tc.remote, got, tc.want)
+		}
+	}
+	if got := r.Resolve(req("10.0.0.2:5000", cf)).LimitKey(); got != "203.0.113.77" {
+		t.Errorf("LimitKey behind a proxy = %q, want the forwarded client", got)
+	}
+
+	// With one, the visitor is the key and the address does not appear.
+	r.SetAnonymiser(anonFor)
+	got := r.Resolve(req("10.0.0.2:5000", cf)).LimitKey()
+	if got != "demo-visitor:aaaabbbbccccdddd" || strings.Contains(got, "203.0.113.77") {
+		t.Errorf("LimitKey with a visitor = %q", got)
+	}
+}

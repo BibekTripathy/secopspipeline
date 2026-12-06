@@ -84,6 +84,27 @@ type PushHandler interface {
 	Receive(ctx context.Context, id auth.Identity, repo string, body io.Reader, w io.Writer) error
 }
 
+// DemoAccess is the demo-mode extension of Server: anonymous pushes into demo
+// repositories. A Server with a nil Demo behaves exactly as without it.
+type DemoAccess struct {
+	// IsDemoRepo reports whether a normalised repository name is a demo
+	// repository. Only those accept requests without credentials.
+	IsDemoRepo func(repo string) bool
+	// Anonymous builds the identity of a request that presented no
+	// credentials: the reserved demo user, the hashed visitor as username,
+	// the push scope, and the demo repos.
+	Anonymous func(r *http.Request) auth.Identity
+	// MaxBodyBytes caps a push into a demo repo, token holders included,
+	// instead of Server.MaxBodyBytes. Zero keeps Server.MaxBodyBytes.
+	MaxBodyBytes int64
+	// PushesPerMinute and PushBurst are the sustained and burst push rate of
+	// one anonymous visitor (keyed by clientip.Info.LimitKey, the salted
+	// hash in demo mode). Excess pushes get 429. Zero PushesPerMinute means
+	// unlimited.
+	PushesPerMinute int
+	PushBurst       int
+}
+
 // Server is the HTTP front end.
 type Server struct {
 	Auth   Authenticator
@@ -109,11 +130,15 @@ type Server struct {
 	AuthLimit *authlimit.Limiter
 	// Metrics, when set, counts auth-limited requests. Nil-safe.
 	Metrics *metrics.Registry
+	// Demo, when set (demo mode only), lets requests without credentials push
+	// to demo repositories. Nil in normal mode.
+	Demo *DemoAccess
 
-	now      func() time.Time // test hook; defaults to time.Now
-	initOnce sync.Once
-	slots    chan struct{}
-	limiter  *rateLimiter
+	now         func() time.Time // test hook; defaults to time.Now
+	initOnce    sync.Once
+	slots       chan struct{}
+	limiter     *rateLimiter
+	demoLimiter *rateLimiter
 }
 
 // init builds the limiter state on first use so a Server literal needs no
@@ -129,7 +154,20 @@ func (s *Server) init() {
 		if s.PushesPerMinute > 0 {
 			s.limiter = newRateLimiter(s.PushesPerMinute, s.PushBurst)
 		}
+		if s.Demo != nil && s.Demo.PushesPerMinute > 0 {
+			s.demoLimiter = newRateLimiter(s.Demo.PushesPerMinute, s.Demo.PushBurst)
+		}
 	})
+}
+
+// ResetDemoLimits forgets every anonymous visitor's push-rate state. The demo
+// calls it at each reset, so limiter keys (salted hashes) do not outlive the
+// salt that produced them.
+func (s *Server) ResetDemoLimits() {
+	s.init()
+	if s.demoLimiter != nil {
+		s.demoLimiter.reset()
+	}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -153,7 +191,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, ok := s.authenticate(w, r)
+	id, anonymous, ok := s.authenticate(w, r, repo)
 	if !ok {
 		return
 	}
@@ -180,7 +218,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case endpoint == "info/refs" && r.Method == http.MethodGet:
 		s.handleAdvertise(w, r, repo)
 	case endpoint == "git-receive-pack" && r.Method == http.MethodPost:
-		s.handleReceive(w, r, id, repo)
+		s.handleReceive(w, r, id, repo, anonymous)
 	default:
 		httpError(w, http.StatusMethodNotAllowed, "unsupported method for this endpoint")
 	}
@@ -194,14 +232,22 @@ func notConfigured(w http.ResponseWriter, repo string) {
 
 // authenticate reads the PAT from Basic auth. Git sends the password field;
 // the username is ignored, matching how GitHub treats token auth.
-func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (auth.Identity, bool) {
+//
+// In demo mode a request with no credentials to a demo repository is the
+// anonymous visitor (anonymous true): no credential was presented, so the
+// auth limiter is not involved. Credentials, when presented, are checked
+// exactly as always, for demo repos too.
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, repo string) (auth.Identity, bool, bool) {
 	_, token, ok := r.BasicAuth()
 	if !ok || token == "" {
+		if s.Demo != nil && s.Demo.IsDemoRepo != nil && s.Demo.Anonymous != nil && s.Demo.IsDemoRepo(repo) {
+			return s.Demo.Anonymous(r), true, true
+		}
 		// The WWW-Authenticate header is what makes git prompt for
 		// credentials rather than fail outright.
 		w.Header().Set("WWW-Authenticate", `Basic realm="commit quarantine gateway"`)
 		httpError(w, http.StatusUnauthorized, "authentication required")
-		return auth.Identity{}, false
+		return auth.Identity{}, false, false
 	}
 
 	c := clientip.From(r)
@@ -212,7 +258,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (auth.Iden
 	if s.AuthLimit != nil {
 		// Pre-charged: the attempt counts as a failure until Succeeded
 		// refunds it. The token is not checked while locked out.
-		key = authlimit.Key(c.Client)
+		key = c.LimitKey()
 		d = s.AuthLimit.Attempt(key)
 		if !d.Allowed {
 			s.Metrics.ObserveAuthLimited("git", d.Scope)
@@ -225,7 +271,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (auth.Iden
 			}
 			w.Header().Set("Retry-After", strconv.Itoa(d.RetryAfterSeconds()))
 			httpError(w, http.StatusTooManyRequests, "too many failed authentication attempts; try again later")
-			return auth.Identity{}, false
+			return auth.Identity{}, false, false
 		}
 	}
 
@@ -246,12 +292,12 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (auth.Iden
 		// The reason is deliberately vague to the caller; the detail is in
 		// the gateway log.
 		httpError(w, http.StatusUnauthorized, "invalid credentials")
-		return auth.Identity{}, false
+		return auth.Identity{}, false, false
 	}
 	if s.AuthLimit != nil {
 		s.AuthLimit.Succeeded(key)
 	}
-	return id, true
+	return id, false, true
 }
 
 // isTokenRejection reports whether err means the credential itself was
@@ -307,11 +353,27 @@ func (s *Server) resetting(w http.ResponseWriter) {
 	httpError(w, http.StatusServiceUnavailable, gateway.ErrResetting.Error())
 }
 
-func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request, id auth.Identity, repo string) {
+func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request, id auth.Identity, repo string, anonymous bool) {
 	s.init()
+
+	// Pushes into a demo repo, anonymous or with a token, get the demo's
+	// smaller size cap.
+	maxBody := s.MaxBodyBytes
+	if s.Demo != nil && s.Demo.MaxBodyBytes > 0 && s.Demo.IsDemoRepo != nil && s.Demo.IsDemoRepo(repo) {
+		maxBody = s.Demo.MaxBodyBytes
+	}
 
 	if s.limiter != nil {
 		if ok, wait := s.limiter.allow(id.User.Username, s.now()); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)))
+			httpError(w, http.StatusTooManyRequests, "push rate limit exceeded")
+			return
+		}
+	}
+	// Anonymous visitors are also limited on their own, keyed by the hashed
+	// visitor; checked before taking a concurrency slot, like the limiter above.
+	if anonymous && s.demoLimiter != nil {
+		if ok, wait := s.demoLimiter.allow(clientip.From(r).LimitKey(), s.now()); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)))
 			httpError(w, http.StatusTooManyRequests, "push rate limit exceeded")
 			return
@@ -329,16 +391,16 @@ func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request, id auth.I
 	}
 
 	gzipped := strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip")
-	if s.MaxBodyBytes > 0 && !gzipped && r.ContentLength > s.MaxBodyBytes {
-		s.tooLarge(w)
+	if maxBody > 0 && !gzipped && r.ContentLength > maxBody {
+		s.tooLarge(w, maxBody)
 		return
 	}
 
 	var tripped atomic.Bool
-	body, err := requestBody(r, s.MaxBodyBytes, &tripped)
+	body, err := requestBody(r, maxBody, &tripped)
 	if err != nil {
 		if tripped.Load() {
-			s.tooLarge(w)
+			s.tooLarge(w, maxBody)
 			return
 		}
 		httpError(w, http.StatusBadRequest, err.Error())
@@ -358,7 +420,7 @@ func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request, id auth.I
 	}
 	switch {
 	case tripped.Load() && !lw.sent:
-		s.tooLarge(w)
+		s.tooLarge(w, maxBody)
 		return
 	case tripped.Load():
 		s.Log.Error("push exceeded size limit after the response began", "repo", repo, "actor", id.User.Username)
@@ -370,9 +432,9 @@ func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request, id auth.I
 	}
 }
 
-func (s *Server) tooLarge(w http.ResponseWriter) {
+func (s *Server) tooLarge(w http.ResponseWriter, max int64) {
 	httpError(w, http.StatusRequestEntityTooLarge,
-		fmt.Sprintf("push exceeds the %d-byte limit", s.MaxBodyBytes))
+		fmt.Sprintf("push exceeds the %d-byte limit", max))
 }
 
 // requestBody unwraps gzip, which git uses when the client sets

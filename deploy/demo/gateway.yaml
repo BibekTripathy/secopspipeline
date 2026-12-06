@@ -65,7 +65,11 @@ scan:
 
 limits:
   max_concurrent_pushes: 2    # extra pushes get 503 with Retry-After
-  pushes_per_minute: 30       # per user; all visitors share one reserved user
+  # Per user name. Anonymous visitors are named by their salted hash, so this
+  # is also a per-visitor limit, on top of demo.caps.pushes_per_ip_per_minute
+  # and push_burst above (which apply to anonymous pushes only). Token
+  # holders, if any, get this one.
+  pushes_per_minute: 30
   push_burst: 10
   auth_failures:              # the defaults, written out
     free_attempts: 20

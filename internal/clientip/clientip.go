@@ -6,8 +6,9 @@
 // entirely, so a client that reaches the gateway directly cannot claim to be
 // someone else by sending CF-Connecting-IP or X-Forwarded-For.
 //
-// The package imports only the standard library so any other package,
-// including config, can use its parsing functions without an import cycle.
+// The package imports only the standard library and authlimit (itself
+// standard-library only) so any other package, including config, can use its
+// parsing functions without an import cycle.
 package clientip
 
 import (
@@ -16,6 +17,8 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+
+	"github.com/BibekTripathy/SecOpsPipeline/internal/authlimit"
 )
 
 // maxXFFEntries bounds how many X-Forwarded-For entries are examined,
@@ -110,6 +113,16 @@ func (i Info) ClientString() string {
 		return "unknown"
 	}
 	return i.Client.String()
+}
+
+// LimitKey is the key rate limiters use for this client: the anonymised
+// Visitor when one is set (so a limiter never holds a raw address in demo
+// mode), otherwise authlimit.Key of the client address, exactly as before.
+func (i Info) LimitKey() string {
+	if i.Visitor != "" {
+		return i.Visitor
+	}
+	return authlimit.Key(i.Client)
 }
 
 // LogAttrs returns the slog key/value pairs every log line naming a client

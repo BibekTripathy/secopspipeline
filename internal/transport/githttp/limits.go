@@ -138,6 +138,13 @@ func (l *rateLimiter) allow(user string, now time.Time) (bool, time.Duration) {
 	return false, time.Duration(math.Ceil(secs)) * time.Second
 }
 
+// reset forgets every bucket, so every key starts full again.
+func (l *rateLimiter) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buckets = map[string]*bucket{}
+}
+
 // sweep drops buckets that have refilled completely: a full bucket is
 // indistinguishable from a user we have never seen, so forgetting it is free
 // and keeps the map from growing with every user ever seen.

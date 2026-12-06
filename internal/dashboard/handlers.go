@@ -125,7 +125,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Pre-charged: the attempt counts as a failure until Succeeded refunds it.
-	key := authlimit.Key(clientip.From(r).Client)
+	key := clientip.From(r).LimitKey()
 	d := s.limiter.Attempt(key)
 	if !d.Allowed {
 		s.metrics.ObserveAuthLimited("dashboard", d.Scope)

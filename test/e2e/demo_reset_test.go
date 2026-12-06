@@ -35,11 +35,25 @@ repos:
 log:
   level: debug
   format: text
-`
+%[5]s`
+
+// demoServeOptions are the knobs of newDemoServeFixtureWith.
+type demoServeOptions struct {
+	// TopExtra is YAML appended as top-level keys, ending in a newline.
+	TopExtra string
+	// HoldPolicy writes a policy under which every secrets finding is held,
+	// and points policy_file at it.
+	HoldPolicy bool
+}
 
 // newDemoServeFixture is newServeFixture for demo mode: the one repo is a demo
 // repo whose upstream lives under data_dir, as the demo rails require.
 func newDemoServeFixture(t *testing.T) *ServeFixture {
+	t.Helper()
+	return newDemoServeFixtureWith(t, demoServeOptions{})
+}
+
+func newDemoServeFixtureWith(t *testing.T, opts demoServeOptions) *ServeFixture {
 	t.Helper()
 	requireGit(t)
 	dir := t.TempDir()
@@ -55,7 +69,13 @@ func newDemoServeFixture(t *testing.T) *ServeFixture {
 		logs:         &syncBuffer{},
 	}
 	f.BaseURL = "http://" + f.AdminAddr
-	writeFile(t, f.ConfigPath, fmt.Sprintf(demoServeConfigTmpl, f.GitAddr, f.AdminAddr, f.DataDir, f.UpstreamPath))
+	extra := opts.TopExtra
+	if opts.HoldPolicy {
+		policyPath := filepath.Join(dir, "policy.yaml")
+		writeFile(t, policyPath, serveHoldPolicy)
+		extra += "policy_file: " + policyPath + "\n"
+	}
+	writeFile(t, f.ConfigPath, fmt.Sprintf(demoServeConfigTmpl, f.GitAddr, f.AdminAddr, f.DataDir, f.UpstreamPath, extra))
 	f.cli(t, "user", "-create", "alice")
 	f.cli(t, "user", "-create", "bob")
 	f.PushToken = f.issueToken(t, "alice", "push")

@@ -4,14 +4,20 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/netip"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/clientip"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/demo"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/hook"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/transport/githttp"
 )
 
 // epochPollEvery is how often serve looks for a reset done by another
@@ -39,6 +45,9 @@ type demoRuntime struct {
 	gate    *demo.Gate
 	Watcher *demo.Watcher
 	now     func() time.Time
+
+	hasher  *demo.Hasher // salted visitor identity; nil until Prepare
+	visitor auth.User    // the reserved, disabled demo-visitor user
 }
 
 // newDemoRuntime returns nil unless demo mode is enabled. It does not touch
@@ -143,5 +152,81 @@ func (r *demoRuntime) RunTimer(ctx context.Context) {
 			continue
 		}
 		r.logReset("scheduled demo reset complete", res)
+	}
+}
+
+// Prepare readies the visitor identity: it ensures the reserved disabled
+// demo-visitor user exists (refusing to start if an enabled one does), builds
+// the salted hasher, and registers the salt rotation on the watcher. Call it
+// before the watcher starts. Nothing is created in normal mode, where the
+// runtime is nil.
+func (r *demoRuntime) Prepare(ctx context.Context) error {
+	u, err := demo.EnsureVisitorUser(ctx, r.db)
+	if err != nil {
+		return err
+	}
+	h, err := demo.NewHasher()
+	if err != nil {
+		return err
+	}
+	r.visitor, r.hasher = u, h
+	r.Watcher.OnReset(func(string) {
+		// If this fails the old salt stays: visitors keep their identities
+		// for another cycle, which is worse for privacy than a fresh salt
+		// but better than refusing service. It is logged loudly.
+		if err := h.Rotate(); err != nil {
+			r.log.Error("demo reset: could not rotate the visitor salt; the previous salt stays in use", "error", err)
+		}
+	})
+	return nil
+}
+
+// Anonymiser is the function giving every logged client its hashed visitor
+// identity, or nil in normal mode (logs then carry the plain address).
+func (r *demoRuntime) Anonymiser() func(netip.Addr) string {
+	if r == nil || r.hasher == nil {
+		return nil
+	}
+	return r.hasher.Visitor
+}
+
+// Admit is the Gateway.Admit callback, or nil in normal mode.
+func (r *demoRuntime) Admit() func(context.Context, string, auth.Identity, []hook.RefUpdate) error {
+	if r == nil {
+		return nil
+	}
+	return (&demo.Admission{Cfg: r.cfg, DB: r.db, Now: r.now}).Admit
+}
+
+// GitAccess is what the git listener needs to take anonymous pushes into demo
+// repos, or nil in normal mode. The anonymous identity is the reserved user
+// named by the hashed visitor, holding only the push scope on the demo repos.
+func (r *demoRuntime) GitAccess(scanMaxPushBytes int64) *githttp.DemoAccess {
+	if r == nil {
+		return nil
+	}
+	caps := r.cfg.Demo.Caps
+	maxBody := caps.MaxPushBytes
+	if scanMaxPushBytes > 0 && scanMaxPushBytes < maxBody {
+		maxBody = scanMaxPushBytes
+	}
+	repos := r.cfg.DemoRepos()
+	return &githttp.DemoAccess{
+		IsDemoRepo: r.cfg.IsDemoRepo,
+		Anonymous: func(req *http.Request) auth.Identity {
+			c := clientip.From(req)
+			name := c.Visitor
+			if name == "" { // cannot happen once Anonymiser is wired; never fall back to the address
+				name = r.hasher.Visitor(c.Client)
+			}
+			return auth.Identity{
+				User:   auth.User{ID: r.visitor.ID, Username: name},
+				Scopes: []auth.Scope{auth.ScopePush},
+				Repos:  repos,
+			}
+		},
+		MaxBodyBytes:    maxBody,
+		PushesPerMinute: caps.PushesPerIPPerMinute,
+		PushBurst:       caps.PushBurst,
 	}
 }

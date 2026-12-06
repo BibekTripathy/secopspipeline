@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"sort"
 	"strconv"
@@ -532,5 +533,34 @@ func TestLoginLogsNeverContainTokenMaterial(t *testing.T) {
 				t.Errorf("logs contain the %s of the %s token", what, name)
 			}
 		}
+	}
+}
+
+// With an anonymiser on the resolver (demo mode) the login limiter is keyed by
+// the visitor, so two addresses that map to one visitor share a lockout; with
+// none (normal mode) the key stays the client address.
+func TestLoginRateLimitKeyIsTheVisitorWhenSet(t *testing.T) {
+	probe := func(anon func(netip.Addr) string) (second int) {
+		f := newLimitFixture(t, limitCfg(), nil)
+		res, err := clientip.New(nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if anon != nil {
+			res.SetAnonymiser(anon)
+		}
+		w := res.Wrap(f.srv.Handler())
+		for i := 0; i < 3; i++ {
+			if rr := postLogin(w, bogusToken, ipA, nil); rr.Code != http.StatusUnauthorized {
+				t.Fatalf("failure %d = %d, want 401", i, rr.Code)
+			}
+		}
+		return postLogin(w, bogusToken, ipB, nil).Code
+	}
+	if got := probe(func(netip.Addr) string { return "demo-visitor:one" }); got != http.StatusTooManyRequests {
+		t.Errorf("two addresses, one visitor: second = %d, want 429 (shared key)", got)
+	}
+	if got := probe(nil); got != http.StatusUnauthorized {
+		t.Errorf("no anonymiser: other address = %d, want 401 (own key, as today)", got)
 	}
 }

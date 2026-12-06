@@ -115,6 +115,13 @@ func runServe(args []string) error {
 
 	// Demo mode only: nil in normal mode, which gets no gate, timer or watcher.
 	dr := newDemoRuntime(cfg, db, log)
+	if dr != nil {
+		// The reserved visitor user and the in-memory salt; refuses to start
+		// if an enabled demo-visitor user exists.
+		if err := dr.Prepare(ctx); err != nil {
+			return err
+		}
+	}
 
 	qm, err := quarantine.New(cfg.QuarantineDir(), quarantine.Options{
 		FetchTimeout:     cfg.Upstream.FetchTimeout,
@@ -209,6 +216,7 @@ func runServe(args []string) error {
 		Log:        log,
 		BinaryPath: binary,
 		Gate:       dr.Gate(),
+		Admit:      dr.Admit(),
 	})
 
 	hookSrv := hook.NewServer(cfg.SocketPath(), g.Decide, log)
@@ -238,6 +246,11 @@ func runServe(args []string) error {
 		PushBurst:           cfg.Limits.PushBurst,
 		AuthLimit:           gitAuthLimit,
 		Metrics:             reg,
+		Demo:                dr.GitAccess(cfg.Scan.MaxPushBytes),
+	}
+	if dr != nil {
+		// Visitor limiter keys are salted hashes: forget them with the salt.
+		dr.Watcher.OnReset(func(string) { gitSrv.ResetDemoLimits() })
 	}
 	// Operational endpoints live on their own listener: /metrics
 	// describes the organisation's security posture and is not
@@ -276,7 +289,7 @@ func runServe(args []string) error {
 	if adminMux != nil {
 		adminIn = adminMux
 	}
-	gitHandler, adminHandler, err := clientIPHandlers(cfg, gitSrv, adminIn)
+	gitHandler, adminHandler, err := clientIPHandlersAnon(cfg, dr.Anonymiser(), gitSrv, adminIn)
 	if err != nil {
 		return err
 	}
@@ -317,9 +330,8 @@ func runServe(args []string) error {
 	}
 
 	// Demo mode: reset on schedule, and notice resets done by the CLI.
-	// Later visitor-state callbacks (IP-hash salt, CSRF key, visitor
-	// limiters) register on dr.Watcher the same way the dashboard did above,
-	// before the watcher starts.
+	// The salt rotation, visitor limiter reset and dashboard reset were all
+	// registered on dr.Watcher above, before the watcher starts.
 	if dr != nil {
 		go dr.Watcher.Run(ctx, epochPollEvery)
 		go dr.RunTimer(ctx)

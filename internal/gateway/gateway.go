@@ -119,6 +119,11 @@ type Gateway struct {
 	// Receive (the push, its hook decision and its forward attempt). Nil in
 	// normal mode.
 	Gate Gate
+	// Admit, when set (demo mode only), is asked before any scanning whether
+	// a push may be considered at all. A non-nil error refuses the push: its
+	// text reaches the pusher as `remote:` lines, nothing is scanned or
+	// audited, and the push is rejected. Nil in normal mode.
+	Admit func(ctx context.Context, repo string, id auth.Identity, updates []hook.RefUpdate) error
 
 	// inflight tracks pushes between the HTTP handler creating a quarantine
 	// and the hook asking about it. The hook only knows a push id, so this
@@ -279,6 +284,18 @@ func (g *Gateway) Decide(ctx context.Context, req hook.Request) hook.Response {
 	state := g.lookup(req.PushID)
 	if state == nil {
 		return hook.Response{Err: "unknown push; the gateway may have restarted"}
+	}
+
+	// Admission comes first: a refused push is neither scanned nor audited.
+	// It is recorded as decided (blocked, no findings) so Receive treats it
+	// as an ordinary rejection rather than a push that never reached the hook.
+	if g.Admit != nil {
+		if err := g.Admit(ctx, state.push.Repo, state.identity, req.Updates); err != nil {
+			g.Log.Info("push refused at admission", "push", req.PushID, "repo", state.push.Repo,
+				"reason", DisplayError(err))
+			g.setDecision(req.PushID, policy.Decision{Verdict: policy.Block, Reasons: []string{err.Error()}}, req.Updates, nil)
+			return hook.Response{Verdict: policy.Block, Message: err.Error()}
+		}
 	}
 
 	if g.Config.Scan.Timeout > 0 {

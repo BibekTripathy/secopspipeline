@@ -319,6 +319,8 @@ two seconds.
 | `scan.workers` | `1` | One scanner at a time |
 | `scan.timeout` | `60s` | A push cannot occupy the CPU for long |
 | `limits.max_concurrent_pushes` | `2` | Extra pushes wait out a 503 |
+| `demo.caps.pushes_per_ip_per_minute`, `push_burst` | `6`, `3` | Per visitor (the salted hash), anonymous pushes only |
+| `limits.pushes_per_minute`, `push_burst` | `30`, `10` | Per user name; an anonymous visitor's name is their hash, so this is per visitor too, not shared |
 | `demo.caps.max_push_bytes`, `scan.max_push_bytes` | 5 MiB | Small, and far under Cloudflare's 100 MB |
 | `tmpfs` | 64 MB each | `/tmp` and `HOME` cannot grow |
 | logging | 5 x 10 MB | Logs cannot fill the disk |
