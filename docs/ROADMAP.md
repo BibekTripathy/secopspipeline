@@ -58,6 +58,17 @@ Derived from `Cloud & Security Project Ideas.pdf`, which sets the MVP at
       all-time windows, so it survives restarts and includes CLI decisions
 - [x] Dashboard sessions re-check their token on every request, so revoking
       it, its expiry or disabling the user ends the session at once
+- [x] Public demo mode (`demo.enabled`, see [the demo guide](demo.md)): a
+      separate instance where anyone can push without a token to repos marked
+      `demo: true`, on `refs/heads/try/*` only, under per-visitor and global
+      caps. It refuses to start unless a set of safety rails hold (local
+      upstreams inside `data_dir`, no credential verification, loopback admin
+      listener, no upstream keys). Visitors are logged and audited by a salted
+      hash, never an address. Public server-rendered pages (landing, held
+      pushes, upstream) need no JavaScript. Everything is wiped on a schedule
+      (UTC multiples of `reset_interval`) or with `gateway demo reset`, and
+      the audit chain restarts. Deployment files are in `deploy/demo/`. The
+      hosted instance at gateway.bibektripathy.com is not live yet.
 
 ## MVP remaining
 
@@ -143,6 +154,18 @@ Things a reader should know are missing, rather than discover:
   refused, so a leaked branch cannot be cleaned up through it. Deletion support
   is a separate piece of work; the secrets scanner already skips the ref name
   of a deletion so that it will not block one.
+- **The public demo's hold page does not list commits.** It shows the
+  masked findings and the approve/reject forms, but not the commit list the
+  admin dashboard shows for a hold.
+- **Audit anchors do not survive a demo reset.** A reset restarts the audit
+  chain; anchors published before it no longer match the new chain, though the
+  new chain's first entry records the old chain's length and head.
+- **The demo's admin dashboard is reachable only from inside its container.**
+  Demo mode requires a loopback `admin_listen`, so there is no browser path to
+  it; metrics and logs come through `docker exec`.
+- **A demo reset missed while the process was down is not made up.** On start
+  the demo resets only if it has never run before (no epoch file); otherwise it
+  waits for the next UTC boundary.
 - **No SAST.** Semgrep as a plugin is the intended route; writing a weak
   one in-house would be worse than having none.
 - **No Sigstore / gitsign.** Signature checking relies on the git binary's

@@ -11,6 +11,10 @@ skip.
 [![ci](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/ci.yml)
 [![release](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/release.yml/badge.svg)](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/release.yml)
 
+**Live demo:** <https://gateway.bibektripathy.com> (not live yet). Anyone will
+be able to push an example secret to it without a token; see
+[the demo guide](docs/demo.md).
+
 ---
 
 ## What it does
@@ -183,6 +187,7 @@ policy can block it. One the provider rejects keeps its severity and is marked
 | **[Scanners](docs/scanners.md)** | what each one detects, and how to add one |
 | **[Operations](docs/operations.md)** | deploying, Docker, metrics, audit log, backups, troubleshooting |
 | **[Architecture](docs/ARCHITECTURE.md)** | push lifecycle, why git enforces the verdict, threat model |
+| **[Public demo](docs/demo.md)** | demo mode: a token-free "try to leak a secret" instance, its safety rails, deployment and resets |
 | **[Development](docs/development.md)** | building, the test suites, how this repo gates itself |
 | **[Roadmap](docs/ROADMAP.md)** | what is done, what is not, and the honest gaps |
 
@@ -254,6 +259,7 @@ including an end-to-end suite that drives a real `git push`.
 | Prometheus metrics, health endpoints | working |
 | Container image, CI/CD | working |
 | Credential verification | working (GitHub, Slack, AWS; off by default) |
+| Public demo mode (anonymous pushes to `try/*`, scheduled reset) | working; the hosted instance is not live yet |
 | SAST, Sigstore/gitsign | not started |
 
 Known gaps are listed plainly in [the roadmap](docs/ROADMAP.md#honest-gaps).

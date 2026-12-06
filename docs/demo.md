@@ -40,14 +40,47 @@ What a visitor can do:
 
 - **Push** with the snippets from the landing page. Only `refs/heads/try/*`
   is accepted; any other ref is refused with a message.
-- **Approve or reject held pushes** at `/demo/holds`. A note is required, as
-  in the real dashboard, and a note that looks like a credential is refused.
-  An approved push is forwarded to the demo upstream.
-- **See what reached the upstream** at `/demo/upstream`: the refs, short
-  SHAs, masked subjects and author initials (no emails).
+- **Approve or reject held pushes** at `/demo/holds`. The hold page shows the
+  masked findings (severity, rule, where, what) and an approve and a reject
+  form. It does **not** show the commit list that the admin dashboard shows.
+  A note is required, as in the real dashboard, and a note that looks like a
+  credential is refused (the page shows the rule and a redacted excerpt, and
+  the note is not echoed back). An approved push is forwarded to the demo
+  upstream.
+- **See what reached the upstream** at `/demo/upstream`: for each branch, the
+  short SHA, the commit time (UTC), the subject masked and cut to 72
+  characters, and the author's initials (up to three; no name, no email).
+  When nothing has been released the page says so.
 
-Every other path on the public listener is a 404, including `/metrics`,
-`/healthz`, `/readyz`, `/api/` and `/dashboard/`.
+The public listener serves exactly these routes, and everything else is a
+404, whatever the method:
+
+| Route | What |
+|---|---|
+| `GET /` | the landing page |
+| `GET /static/demo.css` | its stylesheet |
+| `GET /demo/holds` | held pushes of the demo repos, pending first, at most 200 |
+| `GET /demo/holds/{id}` | one hold |
+| `POST /demo/holds/{id}/approve`, `.../reject` | a decision, with a required note |
+| `GET /demo/upstream` | what reached the upstream |
+| the git endpoints | `info/refs` and `git-receive-pack` under `/<repo>.git/` (not `git-upload-pack`) |
+
+That includes `/metrics`, `/healthz`, `/readyz`, `/api/` and `/dashboard/`.
+A hold that belongs to a non-demo repo is a 404 too, the same as an unknown
+id. The pages are server-rendered with no JavaScript. Their CSP is
+`default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self';
+frame-ancestors 'none'; base-uri 'none'`, and every dynamic page is checked for
+credential-shaped text before it is sent (a page that trips the check is
+replaced by a fixed error).
+
+**Public forms.** A decision form carries a CSRF token: the `demo_csrf` cookie
+(`Secure`, `HttpOnly`, `SameSite=Strict`, path `/demo/`) plus a hidden field
+holding its HMAC under a key that exists only in memory and is replaced at
+every reset. The post must also carry an `Origin` header equal to
+`demo.public_url`'s origin. A wrong or missing `Origin` is a 403. A missing or
+wrong token is a 403 too, with "This form is missing its security token or is
+out of date (the demo may have been reset). Reload the page and try again."
+So a form opened before a reset fails with that 403 and works after a reload.
 
 **What is wiped, and when.** Every 6 hours on UTC boundaries (00:00, 06:00,
 12:00, 18:00) and on `gateway demo reset` ([below](#resetting-by-hand)), the
@@ -68,7 +101,8 @@ something real.
 
 Demo mode (`demo.enabled: true`) **refuses to start** unless all of these
 hold. The refusals come from `internal/config` (at load) and `internal/demo`
-(on disk); each error starts with `demo:`:
+(on disk); each error starts with `demo:` (the full list is in
+[Configuration](configuration.md#startup-rails)):
 
 | Rail | Error prefix |
 |---|---|
@@ -79,13 +113,21 @@ hold. The refusals come from `internal/config` (at load) and `internal/demo`
 | `admin_listen` is loopback or empty | `demo: admin_listen "..." must be empty or a loopback address` |
 | No upstream SSH key or known_hosts file is configured | `demo: upstream.ssh_key_path and upstream.known_hosts_path must be empty` |
 | At least one repo is marked `demo: true` | `demo: at least one repo must set demo: true` |
-| Public URL is https, caps are positive and at most Cloudflare's 100 MiB | `demo: demo.public_url ...`, `demo: every demo.caps value must be greater than zero`, `demo: demo.caps.max_push_bytes ...` |
+| Public URL is https, `reset_interval` is at least 1m, `reset_wait` is positive, caps are positive and `max_push_bytes` is at most Cloudflare's 100 MiB | `demo: demo.public_url ...`, `demo: demo.reset_interval must be at least 1m`, `demo: demo.reset_wait must be positive`, `demo: every demo.caps value must be greater than zero`, `demo: demo.caps.max_push_bytes ...` |
+| No enabled user named `demo-visitor` exists (checked by `serve`) | `demo: user "demo-visitor" exists and is enabled; it is reserved ...` |
 
-A repo marked `demo: true` without `demo.enabled` is refused too, so a half
-configured demo cannot run as an ordinary gateway.
+A repo marked `demo: true` without `demo.enabled` is refused too
+(`repos.<name>.demo requires demo.enabled`), so a half configured demo cannot
+run as an ordinary gateway.
 
-What a visitor can reach: the public listener only (landing page, the two
-demo pages, the git endpoints), and only the demo repository. What they
+`demo-visitor` is a reserved user, created disabled at first start. Anonymous
+pushes and public decisions are recorded against it (held pushes need a user
+row), with the visitor's hash as the audit actor. No token can authenticate as
+it, which is why `serve` refuses to start if an enabled user of that name
+exists.
+
+What a visitor can reach: the public listener only (the landing page, the
+holds and upstream pages, the git endpoints), and only the demo repository. What they
 cannot reach: any network host (nothing is verified or forwarded outside the
 container), the admin listener, the dashboard, tokens, or the host. The
 container has no published ports, a read-only filesystem, no capabilities and
@@ -280,25 +322,31 @@ demo reset complete
   next reset:   2026-12-06T18:00:00Z
 ```
 
+The head hash (64 hex characters) and the epoch (32) are shortened here; there
+is one `upstream:` line per demo repo.
+
 It does not move the schedule: the next scheduled reset still happens on its
 UTC boundary.
 
 A push in flight finishes first. The reset waits for it (up to
 `demo.reset_wait`, 10 minutes by default; if that times out nothing is wiped).
 While it waits and while it works, which takes seconds, new pushes get
-**503** ("demo is resetting; try again in a minute") and the public pages say
-the same. The running server notices a reset made from the CLI within about
+**503** with `Retry-After: 60` ("demo is resetting; try again in a minute"),
+and so does an approve or reject post on the public pages (a page titled
+"Resetting"). The read-only pages (landing, holds list, upstream) are not
+gated and keep answering. The running server notices a reset made from the CLI within about
 two seconds.
 
 ---
 
 ## Privacy
 
-- A visitor's address is replaced by `demo-visitor:<16 hex chars>`, an
-  HMAC-SHA256 of the address (IPv6 grouped by /64) under a random salt. The
-  salt lives only in the server's memory. It changes at every reset and every
-  restart, so a hash cannot be linked across resets, and it cannot be reversed
-  without the salt.
+- A visitor's address is replaced by `demo-visitor:<16 hex chars>`: the first
+  16 hex characters of an HMAC-SHA256 of the address (IPv6 grouped by /64,
+  IPv4-mapped IPv6 as IPv4) under a random 32-byte salt. The salt lives only in
+  the server's memory. It is replaced at every reset and every restart, so a
+  hash cannot be linked across resets, and it cannot be reversed without the
+  salt. The same hash keys the push and decision rate limits.
 - The audit log, the database and the gateway's own logs never contain a raw
   visitor address. That is tested by searching the data directory and the
   captured logs.
@@ -330,10 +378,10 @@ What a visitor sees when a limit trips:
 | Situation | Response |
 |---|---|
 | Too many pushes from one visitor | `429`, with `Retry-After` |
-| Too many approve/reject calls | rate-limited on the page |
+| Too many approve/reject calls | `429`, with `Retry-After`, on the page |
 | Gateway busy (`max_concurrent_pushes`) | `503`, with `Retry-After` |
 | Push over the size cap | `413` |
-| Reset in progress | `503`, "demo is resetting" |
+| Reset in progress | `503`, with `Retry-After: 60`: "demo is resetting; try again in a minute" (pushes, and approve/reject posts) |
 | Too many holds or refs | refused with `remote:` "demo is full, next reset at <time>" |
 | A ref outside `try/*` | refused with a `remote:` message |
 
@@ -354,6 +402,14 @@ push, so they reach the terminal as `remote:` lines.
   anchors at each reset.
 - **Admin dashboard sessions end at every reset**, as do visitors' CSRF keys
   and rate-limit state.
+- **A reset missed while the process was down is not made up.** At startup
+  the demo resets only if it has never run (no epoch file under
+  `data_dir/demo`). After that it waits for the next UTC boundary, so a
+  restart across a boundary leaves the old state in place until then (held
+  pushes are still reclaimed by `hold_expiry`).
+- **The public hold page does not list commits.** Only the findings and the
+  decision forms; the commit list is in the admin dashboard, which visitors
+  cannot reach.
 - **The admin dashboard is not reachable** ([above](#watching-it)).
 - It is one container on one laptop: a power or thermal event takes it down,
   and `restart: unless-stopped` brings it back with its data.

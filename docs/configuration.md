@@ -11,6 +11,7 @@ documented examples in [`configs/`](../configs).
 - [Limits](#limits)
 - [Audit](#audit)
 - [Repositories](#repositories)
+- [Demo mode](#demo-mode)
 - [Validation at startup](#validation-at-startup)
 
 ---
@@ -504,6 +505,114 @@ request path, so such a key could never match a push.
 Per-repo `policy_file` and `baseline_file` override the global ones entirely —
 they are not merged. A repo with neither uses the global files.
 
+`demo: true` marks a repo that visitors may push to without a token. It is
+accepted only with `demo.enabled: true`; see [Demo mode](#demo-mode).
+
+---
+
+## Demo mode
+
+Demo mode turns the gateway into a public "try to leak a secret" instance:
+anyone can push to a marked repo without a token. It is off by default and is
+meant for a separate, disposable instance, never one that holds real
+repositories. Running it is covered in [the demo guide](demo.md); the shipped
+config is [`deploy/demo/gateway.yaml`](../deploy/demo/gateway.yaml).
+
+```yaml
+demo:
+  enabled: true
+  public_url: https://gateway.example.com
+  reset_interval: 6h
+  reset_wait: 10m
+  caps:
+    max_push_bytes: 5242880          # 5 MiB
+    pushes_per_ip_per_minute: 6
+    push_burst: 3
+    decisions_per_ip_per_minute: 10
+    max_held_pushes: 50
+    max_upstream_refs: 200
+
+repos:
+  demo/playground:
+    url: /data/upstream/playground.git   # a local path inside data_dir
+    demo: true
+```
+
+| Setting | Default | Notes |
+|---|---|---|
+| `demo.enabled` | `false` | Turns demo mode on. Nothing else in the block has any effect without it. |
+| `demo.public_url` | *(none)* | Required when enabled. The `https://host[:port]` visitors use, with no path (one trailing `/` is allowed). It appears in the push snippets on the landing page, and the public approve/reject forms must carry an `Origin` header equal to it. |
+| `demo.reset_interval` | `6h` | How often the demo is wiped. At least `1m`. Resets fall on UTC multiples of the interval since the Unix epoch (`6h` is 00:00, 06:00, 12:00 and 18:00 UTC), not on a count from process start. |
+| `demo.reset_wait` | `10m` | How long a reset waits for pushes, decisions and forwards in flight before giving up. Must be positive. If it times out nothing is wiped, and a scheduled reset is retried at the next boundary. |
+| `demo.caps.max_push_bytes` | `5242880` (5 MiB) | Largest push into a demo repo, token holders included. The smaller of this and `scan.max_push_bytes` applies. At most 100 MiB, Cloudflare's request body limit. |
+| `demo.caps.pushes_per_ip_per_minute` | `6` | Sustained push rate per anonymous visitor (the salted hash, not the address). Excess gets `429` with `Retry-After`. |
+| `demo.caps.push_burst` | `3` | Pushes one anonymous visitor may make back to back. |
+| `demo.caps.decisions_per_ip_per_minute` | `10` | Approve and reject posts per visitor on the public pages, in any 60 seconds. |
+| `demo.caps.max_held_pushes` | `50` | Pending holds across the demo repos. When reached, every push into a demo repo is refused until the next reset. |
+| `demo.caps.max_upstream_refs` | `200` | Branches across the demo upstreams. A push that would exceed it is refused with "demo is full". |
+| `repos.<name>.demo` | `false` | Marks a repo visitors may push to. Requires `demo.enabled`. |
+
+Every `demo.caps` value must be greater than zero.
+
+### Startup rails
+
+With `demo.enabled: true` the gateway refuses to start, and `gateway demo
+reset` refuses to run, unless every rail below holds. Each error starts with
+`demo:`. The first group is checked when the config loads; the second against
+the disk by `demo.CheckStartup`, at `serve` and `demo reset`.
+
+| Rail | Error |
+|---|---|
+| `demo.public_url` is set | `demo: demo.public_url is required` |
+| `demo.public_url` is an https origin | `demo: demo.public_url "..." must be an https origin` (or `demo: demo.public_url: ...` for a malformed one) |
+| `demo.reset_interval` is at least a minute | `demo: demo.reset_interval must be at least 1m` |
+| `demo.reset_wait` is positive | `demo: demo.reset_wait must be positive` |
+| every `demo.caps` value is positive | `demo: every demo.caps value must be greater than zero` |
+| `max_push_bytes` is at most 100 MiB | `demo: demo.caps.max_push_bytes N exceeds 100 MiB, Cloudflare's request body limit` |
+| no `scan.verify` provider is enabled | `demo: scan.verify.<github\|slack\|aws>.enabled must be false: ...` |
+| `admin_listen` is empty or loopback | `demo: admin_listen "..." must be empty or a loopback address` |
+| no upstream SSH key or known_hosts file | `demo: upstream.ssh_key_path and upstream.known_hosts_path must be empty: ...` |
+| at least one repo has `demo: true` | `demo: at least one repo must set demo: true` |
+| every repo (not only demo repos) is a plain path or `file://` path, not a network remote | `demo: repo "<name>": url "..." must be a local path or file:// URL, not a network remote` (also: `... must be a local path, not a remote host`, `... looks like an scp-style remote`) |
+| every repo path is strictly inside `data_dir` | `demo: repo "<name>": url "..." must be a local path strictly inside data_dir (...)` |
+| the same after symlinks are resolved (disk) | `demo: repo "<name>": ... resolves to ..., outside data_dir ...` |
+| an existing upstream is a bare git repository (disk); a missing one is created empty | `demo: repo "<name>": ... is not a bare git repository` (or `... is not a directory`) |
+
+`serve` also refuses to start when a user named `demo-visitor` exists and is
+enabled (`demo: user "demo-visitor" exists and is enabled; it is reserved ...`).
+That user is created disabled at first start; anonymous pushes and public
+decisions are recorded against it, with the visitor hash as the audit actor.
+
+Outside demo mode the only demo rule is that `demo: true` on a repo without
+`demo.enabled` is refused (`repos.<name>.demo requires demo.enabled`), so a
+half-configured demo cannot run as an ordinary gateway.
+
+### What demo mode changes
+
+- **Anonymous pushes.** A request with no credentials to a repo marked
+  `demo: true` is an anonymous visitor with the `push` scope on the demo repos
+  only. Credentials, when presented, are checked as always. Every other repo
+  still answers `401`.
+- **`try/*` only.** Every push into a demo repo, token holders included, may
+  only create or move `refs/heads/try/<name>` (`[A-Za-z0-9._-]`, up to 64
+  characters). Deletions and other refs are refused with a `remote:` message.
+  The caps above apply to token holders too. Non-demo repos are unchanged.
+- **Scheduled reset.** On every UTC multiple of `reset_interval` (and on
+  `gateway demo reset`) the held pushes, queued forwards, quarantine repos,
+  reports and demo upstreams are wiped and the audit chain restarts. Users and
+  tokens are kept. Dashboard sessions end and visitor state is replaced.
+- **Hashed visitor identity.** In logs, the audit log and the database a
+  visitor is `demo-visitor:<16 hex chars>`, a salted hash, never the address.
+  The salt is in memory only and changes at every reset and restart.
+- **Public pages.** The public listener serves a landing page, the held
+  pushes (decidable by anyone, with a note), and what reached the upstream. Any
+  other path there is a 404. These pages exist only in demo mode.
+
+`gateway demo reset -config <file>` runs a reset by hand, against a running or
+stopped gateway; it refuses unless demo mode is enabled and the disk rails
+hold. Operations, the exact public routes and the privacy details are in
+[the demo guide](demo.md).
+
 ---
 
 ## Validation at startup
@@ -532,6 +641,8 @@ pushes:
 - `server.trusted_proxies` entries are valid CIDRs with no host bits set, not
   `/0`, not IPv4-mapped and not empty, and `server.client_ip_header` is a valid
   header name other than `X-Forwarded-For`
+- `repos.<name>.demo` is set only with `demo.enabled`, and with it every
+  [demo rail](#startup-rails) holds
 - unknown YAML keys are an error, so a typo is caught rather than ignored
 
 A typo in one team's policy file **stops the gateway coming up**, where an
