@@ -343,25 +343,16 @@ func walkReader(r io.Reader, visit func(seq int, e Entry)) (int, error) {
 	prev := GenesisHash
 	n := 0
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	sc.Buffer(make([]byte, 0, 64*1024), maxLine)
 	for sc.Scan() {
 		if len(sc.Bytes()) == 0 {
 			continue
 		}
-		var e Entry
-		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-			return n, fmt.Errorf("entry %d: %w", n+1, err)
+		e, err := verifyLine(sc.Bytes(), n+1, prev)
+		if err != nil {
+			return n, err
 		}
-		if e.PrevHash != prev {
-			return n, fmt.Errorf("entry %d (%s): chain broken, prev_hash=%s want %s", n+1, e.PushID, e.PrevHash, prev)
-		}
-		want := e.Hash
-		e.Hash = ""
-		if got := hashEntry(e); got != want {
-			return n, fmt.Errorf("entry %d (%s): content hash mismatch", n+1, e.PushID)
-		}
-		e.Hash = want
-		prev = want
+		prev = e.Hash
 		n++
 		if visit != nil {
 			visit(n, e)
@@ -371,6 +362,29 @@ func walkReader(r io.Reader, visit func(seq int, e Entry)) (int, error) {
 		return n, fmt.Errorf("read audit log: %w", err)
 	}
 	return n, nil
+}
+
+// maxLine is the longest line (without its newline) the readers accept.
+const maxLine = 4 * 1024 * 1024
+
+// verifyLine parses one non-empty log line as entry number seq and checks that
+// it chains from prev and that its content hash matches. walkReader and
+// Follower share it so both apply identical rules.
+func verifyLine(line []byte, seq int, prev string) (Entry, error) {
+	var e Entry
+	if err := json.Unmarshal(line, &e); err != nil {
+		return Entry{}, fmt.Errorf("entry %d: %w", seq, err)
+	}
+	if e.PrevHash != prev {
+		return Entry{}, fmt.Errorf("entry %d (%s): chain broken, prev_hash=%s want %s", seq, e.PushID, e.PrevHash, prev)
+	}
+	want := e.Hash
+	e.Hash = ""
+	if got := hashEntry(e); got != want {
+		return Entry{}, fmt.Errorf("entry %d (%s): content hash mismatch", seq, e.PushID)
+	}
+	e.Hash = want
+	return e, nil
 }
 
 func hashEntry(e Entry) string {
