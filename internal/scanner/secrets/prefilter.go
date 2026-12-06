@@ -17,8 +17,9 @@ type prefilter struct {
 }
 
 // newPrefilter builds the prefilter from each rule's unexported literals,
-// exactly the bytes Rule.mayMatch reads, so rules built outside the package
-// (nil literals) are "always" rules.
+// exactly the bytes the naive check (Rule.mayMatch, kept as the test oracle)
+// reads, so rules built outside the package (nil literals) are "always"
+// rules.
 func newPrefilter(rules []Rule) (*prefilter, error) {
 	p := &prefilter{nRules: len(rules)}
 	ids := map[string]int{}

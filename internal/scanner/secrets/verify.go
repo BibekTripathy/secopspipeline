@@ -85,6 +85,13 @@ type hit struct {
 
 // run collects the findings and the side table of matches for one Scan.
 type run struct {
+	// rules, pf and cand are resolved once per scan (Scanner.newRun): the
+	// rule set, the prefilter built for exactly that slice (nil: every rule
+	// runs), and the reused per-rule candidate flags.
+	rules []Rule
+	pf    *prefilter
+	cand  []bool
+
 	out   []finding.Finding
 	hits  []hit
 	blobs int

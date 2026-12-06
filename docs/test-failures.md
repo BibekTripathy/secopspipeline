@@ -658,3 +658,20 @@ was changed.
   `Referrer-Policy: same-origin`: the real Origin goes to this site and no
   referrer goes anywhere else. The Origin check and the browser test were not
   changed or loosened.
+
+## TestDemoResetFromAnotherProcessEndsSessions (test/e2e/demo_reset_test.go), once under CPU load
+
+- Error: `demo_reset_test.go:196: serve never logged that it observed the
+  reset`, with `dashboard: overview audit log not intact ... audit log shrank:
+  size 495 is below read offset 1467` in the captured serve log.
+- Context: seen once in `go test -race ./...` while a 5-minute fuzz run
+  saturated every core. The change under test then (Aho-Corasick prefilter
+  wiring in internal/scanner/secrets) does not touch demo reset, the dashboard
+  or the audit reader.
+- Suspected cause: a timing race in the test or in the demo reset path (the
+  audit file is replaced while the dashboard reader holds a read offset), made
+  likely by CPU starvation, not a scanner regression.
+- Result: passes in isolation (`-race -count=3`) and in two full
+  `go test -race -count=1 ./...` runs on an idle machine. Not fixed here: the
+  root cause is outside this change and was not reproduced without load. No
+  assertion was changed. Needs its own investigation if it recurs.

@@ -71,108 +71,111 @@ func checkLine(t *testing.T, rules []Rule, pf *prefilter, line string) {
 	}
 }
 
+// prefilterCases is the table of TestPrefilterMatchesMayMatch; the fuzz test
+// reuses its lines as seeds.
+var prefilterCases = []struct {
+	name  string
+	rules []Rule
+	lines []string
+}{
+	{
+		name:  "overlapping akia and aws",
+		rules: []Rule{synthRule("a", "akia"), synthRule("b", "aws")},
+		lines: []string{"akiaws", "xakiawsx", "akia", "aws", "akaws", "aki aws"},
+	},
+	{
+		name:  "default rules on akiaws",
+		rules: DefaultRules,
+		lines: []string{"AKIAWS_SECRET_ACCESS_KEY", "akiaws", "AKIAWSxxxx", "key=AKIA1234"},
+	},
+	{
+		name:  "substring and suffix literals",
+		rules: []Rule{synthRule("a", "key"), synthRule("b", "apikey")},
+		lines: []string{"apikey", "key", "api", "myapikeyx", "ky"},
+	},
+	{
+		name:  "ey inside eyj",
+		rules: []Rule{synthRule("a", "ey"), synthRule("b", "eyj")},
+		lines: []string{"eyjeyj", "ey", "eyj", "xeyx", "e y j"},
+	},
+	{
+		name:  "self-overlapping a aa aaa",
+		rules: []Rule{synthRule("a", "a"), synthRule("b", "aa"), synthRule("c", "aaa")},
+		lines: []string{"aaaa", "a", "aa", "baab", "b", ""},
+	},
+	{
+		name:  "match at line start and end",
+		rules: []Rule{synthRule("a", "akia")},
+		lines: []string{"akia12345", "12345akia", "akia", "xx akia", "akia xx", "aki", "kia"},
+	},
+	{
+		name:  "default rules at start and end",
+		rules: DefaultRules,
+		lines: []string{"ghp_abc", "abc ghp_", "sk_live_", "x sk_test_", "eyj", "-----begin private key"},
+	},
+	{
+		name:  "non-ascii utf8",
+		rules: DefaultRules,
+		lines: []string{"pässwörd", "密码 token", "pässword=secret", "密码 AKIA密码", "ünï password=x"},
+	},
+	{
+		name:  "high bytes and NUL around and inside matches",
+		rules: []Rule{synthRule("a", "akia"), synthRule("b", "aws"), synthRule("c", "token")},
+		lines: []string{
+			"ak\xffia", "\xffakia\xff", "ak\x00ia", "\x00akia\x00", "aw\x80s",
+			"\x80\x81aws\xfe\xff", "tok\xe0en", "\xc3akia", "akia\xc3", "\x00\x00\x00",
+			"a\xffk\xffi\xffa", "\xff\xff\xffaws",
+		},
+	},
+	{
+		name:  "mixed case via appendLower",
+		rules: DefaultRules,
+		lines: []string{"AkIa", "PRIVATE KEY", "Sk_LiVe_", "PaSsWoRd", "GHP_", "EyJ", "Xox"},
+	},
+	{
+		name:  "empty line",
+		rules: []Rule{synthRule("lit", "akia"), synthRule("none")},
+		lines: []string{""},
+	},
+	{
+		name:  "empty literal makes rule always a candidate",
+		rules: []Rule{synthRule("a", "akia", ""), synthRule("b", "")},
+		lines: []string{"", "nothing here", "akia"},
+	},
+	{
+		name:  "one literal shared by two rules",
+		rules: []Rule{synthRule("a", "token"), synthRule("b", "token", "other"), synthRule("c", "zzz")},
+		lines: []string{"token", "other", "zzz", "none", "tokenzzz"},
+	},
+	{
+		name:  "duplicate literal within one rule",
+		rules: []Rule{synthRule("a", "foo", "foo", "bar")},
+		lines: []string{"foo", "bar", "baz"},
+	},
+	{
+		name:  "rule with no literals",
+		rules: []Rule{synthRule("a"), synthRule("b", "akia")},
+		lines: []string{"", "akia", "plain text"},
+	},
+	{
+		name:  "externally built rule has nil literals",
+		rules: []Rule{{ID: "ext", Pattern: regexp.MustCompile(`(x)`), Literals: []string{"x"}}, synthRule("b", "akia")},
+		lines: []string{"", "akia", "x"},
+	},
+	{
+		name:  "all always rules",
+		rules: []Rule{synthRule("a"), synthRule("b", ""), synthRule("c")},
+		lines: []string{"", "anything"},
+	},
+	{
+		name:  "empty rule set",
+		rules: nil,
+		lines: []string{"", "anything"},
+	},
+}
+
 func TestPrefilterMatchesMayMatch(t *testing.T) {
-	tests := []struct {
-		name  string
-		rules []Rule
-		lines []string
-	}{
-		{
-			name:  "overlapping akia and aws",
-			rules: []Rule{synthRule("a", "akia"), synthRule("b", "aws")},
-			lines: []string{"akiaws", "xakiawsx", "akia", "aws", "akaws", "aki aws"},
-		},
-		{
-			name:  "default rules on akiaws",
-			rules: DefaultRules,
-			lines: []string{"AKIAWS_SECRET_ACCESS_KEY", "akiaws", "AKIAWSxxxx", "key=AKIA1234"},
-		},
-		{
-			name:  "substring and suffix literals",
-			rules: []Rule{synthRule("a", "key"), synthRule("b", "apikey")},
-			lines: []string{"apikey", "key", "api", "myapikeyx", "ky"},
-		},
-		{
-			name:  "ey inside eyj",
-			rules: []Rule{synthRule("a", "ey"), synthRule("b", "eyj")},
-			lines: []string{"eyjeyj", "ey", "eyj", "xeyx", "e y j"},
-		},
-		{
-			name:  "self-overlapping a aa aaa",
-			rules: []Rule{synthRule("a", "a"), synthRule("b", "aa"), synthRule("c", "aaa")},
-			lines: []string{"aaaa", "a", "aa", "baab", "b", ""},
-		},
-		{
-			name:  "match at line start and end",
-			rules: []Rule{synthRule("a", "akia")},
-			lines: []string{"akia12345", "12345akia", "akia", "xx akia", "akia xx", "aki", "kia"},
-		},
-		{
-			name:  "default rules at start and end",
-			rules: DefaultRules,
-			lines: []string{"ghp_abc", "abc ghp_", "sk_live_", "x sk_test_", "eyj", "-----begin private key"},
-		},
-		{
-			name:  "non-ascii utf8",
-			rules: DefaultRules,
-			lines: []string{"pässwörd", "密码 token", "pässword=secret", "密码 AKIA密码", "ünï password=x"},
-		},
-		{
-			name:  "high bytes and NUL around and inside matches",
-			rules: []Rule{synthRule("a", "akia"), synthRule("b", "aws"), synthRule("c", "token")},
-			lines: []string{
-				"ak\xffia", "\xffakia\xff", "ak\x00ia", "\x00akia\x00", "aw\x80s",
-				"\x80\x81aws\xfe\xff", "tok\xe0en", "\xc3akia", "akia\xc3", "\x00\x00\x00",
-				"a\xffk\xffi\xffa", "\xff\xff\xffaws",
-			},
-		},
-		{
-			name:  "mixed case via appendLower",
-			rules: DefaultRules,
-			lines: []string{"AkIa", "PRIVATE KEY", "Sk_LiVe_", "PaSsWoRd", "GHP_", "EyJ", "Xox"},
-		},
-		{
-			name:  "empty line",
-			rules: []Rule{synthRule("lit", "akia"), synthRule("none")},
-			lines: []string{""},
-		},
-		{
-			name:  "empty literal makes rule always a candidate",
-			rules: []Rule{synthRule("a", "akia", ""), synthRule("b", "")},
-			lines: []string{"", "nothing here", "akia"},
-		},
-		{
-			name:  "one literal shared by two rules",
-			rules: []Rule{synthRule("a", "token"), synthRule("b", "token", "other"), synthRule("c", "zzz")},
-			lines: []string{"token", "other", "zzz", "none", "tokenzzz"},
-		},
-		{
-			name:  "duplicate literal within one rule",
-			rules: []Rule{synthRule("a", "foo", "foo", "bar")},
-			lines: []string{"foo", "bar", "baz"},
-		},
-		{
-			name:  "rule with no literals",
-			rules: []Rule{synthRule("a"), synthRule("b", "akia")},
-			lines: []string{"", "akia", "plain text"},
-		},
-		{
-			name:  "externally built rule has nil literals",
-			rules: []Rule{{ID: "ext", Pattern: regexp.MustCompile(`(x)`), Literals: []string{"x"}}, synthRule("b", "akia")},
-			lines: []string{"", "akia", "x"},
-		},
-		{
-			name:  "all always rules",
-			rules: []Rule{synthRule("a"), synthRule("b", ""), synthRule("c")},
-			lines: []string{"", "anything"},
-		},
-		{
-			name:  "empty rule set",
-			rules: nil,
-			lines: []string{"", "anything"},
-		},
-	}
-	for _, tt := range tests {
+	for _, tt := range prefilterCases {
 		t.Run(tt.name, func(t *testing.T) {
 			pf, err := newPrefilter(tt.rules)
 			if err != nil {

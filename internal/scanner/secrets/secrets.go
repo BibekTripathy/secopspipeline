@@ -8,6 +8,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gitutil"
@@ -55,6 +56,69 @@ type Scanner struct {
 	// still scanned, and only binary content is reported under
 	// ReasonExtension. Overridden per push by Target.Secrets.
 	SkipPaths []string
+
+	// pf caches the prefilter built for a Rules slice other than
+	// DefaultRules; see prefilterFor. The zero value is ready to use.
+	pf atomic.Pointer[prefilterEntry]
+	// buildPrefilter replaces newPrefilter in tests; nil means newPrefilter.
+	buildPrefilter func([]Rule) (*prefilter, error)
+}
+
+// prefilterEntry is a prefilter together with the identity of the rule slice
+// it was built for: the address of its first element and its length.
+// p is nil when building failed, which means "every rule is a candidate".
+type prefilterEntry struct {
+	first *Rule
+	n     int
+	p     *prefilter
+}
+
+// sameRules reports whether rules is the slice an entry was built for.
+func sameRules(first *Rule, n int, rules []Rule) bool {
+	if len(rules) != n {
+		return false
+	}
+	return n == 0 || &rules[0] == first
+}
+
+// prefilterFor returns the prefilter for s.Rules, and the rules it was built
+// for, so the caller's loop and the candidate indexes cannot disagree.
+//
+// The identity check is the address of the first element plus the length:
+// the DefaultRules slice as init saw it (or a slice sharing its backing array
+// and length) uses the prefilter built at init; any other slice, including a
+// later reassignment of DefaultRules itself, uses one cached on the Scanner
+// and rebuilt when Rules is reassigned. If building fails the result is nil, and
+// every rule is treated as a candidate: slower, never wrong.
+func (s *Scanner) prefilterFor() ([]Rule, *prefilter) {
+	rules := s.Rules
+	if sameRules(defaultEntry.first, defaultEntry.n, rules) {
+		return rules, defaultEntry.p
+	}
+	if e := s.pf.Load(); e != nil && sameRules(e.first, e.n, rules) {
+		return rules, e.p
+	}
+	build := s.buildPrefilter
+	if build == nil {
+		build = newPrefilter
+	}
+	p, err := build(rules)
+	if err != nil {
+		p = nil
+	}
+	e := &prefilterEntry{n: len(rules), p: p}
+	if len(rules) > 0 {
+		e.first = &rules[0]
+	}
+	s.pf.Store(e)
+	return rules, p
+}
+
+// newRun starts a scan: it resolves the prefilter once, so every matcher of
+// the scan uses the same rules and automaton.
+func (s *Scanner) newRun() *run {
+	rules, p := s.prefilterFor()
+	return &run{rules: rules, pf: p, cand: make([]bool, len(rules))}
 }
 
 // DefaultMaxFileBytes is the default per-file scan limit.
@@ -94,7 +158,7 @@ func (s *Scanner) limits(t *scanner.Target) (int64, []string) {
 // Scan reads each new file out of the quarantine repo and applies the rule
 // set line by line, then does the same for each new commit's message.
 func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Finding, error) {
-	r := &run{}
+	r := s.newRun()
 	max, globs := s.limits(t)
 
 	// Every blob the push introduces, so a secret added and later removed
@@ -159,7 +223,7 @@ func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Findin
 		s.scanMeta(ctx, r, "ref:"+Mask(t.Ref), "", "in ref name", t.Ref)
 	}
 	// One verification pass for the whole push, after every finding is in.
-	r.finish(ctx, s.Rules, s.Verifier)
+	r.finish(ctx, r.rules, s.Verifier)
 	return r.out, nil
 }
 
@@ -207,9 +271,9 @@ func (s *Scanner) ScanFile(ctx context.Context, filePath string, content []byte,
 // scan command must not send what they match to a third party, so the
 // verification pass runs with no verifier whatever Scanner.Verifier is.
 func (s *Scanner) scanOne(ctx context.Context, filePath string, content []byte, size int64) []finding.Finding {
-	r := &run{}
+	r := s.newRun()
 	s.scanFile(ctx, r, filePath, "", content, size, s.MaxFileBytes, s.SkipPaths)
-	r.finish(ctx, s.Rules, nil)
+	r.finish(ctx, r.rules, nil)
 	return r.out
 }
 
@@ -304,9 +368,12 @@ type matcher struct {
 	blob int
 
 	// lower is reused across lines so the prefilter allocates nothing.
-	// Most lines of most files match no rule, and the prefilter is what
-	// keeps the common case from paying for ten regex passes.
+	// Most lines of most files match no rule, and the prefilter (one
+	// Aho-Corasick pass over lower, see prefilter.go) is what keeps the
+	// common case from paying for ten regex passes.
 	lower []byte
+	// buf is the prefilter's reused scratch slice.
+	buf []int
 	// src and decoded are the reused base64 input and output buffers.
 	src, decoded []byte
 }
@@ -316,8 +383,18 @@ type matcher struct {
 func (m *matcher) line(line string, lineNo int, encoding string) {
 	m.lower = appendLower(m.lower[:0], line)
 
-	for _, rule := range m.s.Rules {
-		if !rule.mayMatch(m.lower) {
+	rules, cand := m.r.rules, m.r.cand
+	if m.r.pf != nil {
+		m.buf = m.r.pf.candidates(m.lower, cand, m.buf)
+	} else {
+		// No prefilter could be built for this rule set: run every rule.
+		for i := range cand {
+			cand[i] = true
+		}
+	}
+
+	for i, rule := range rules {
+		if !cand[i] {
 			continue
 		}
 		match := rule.Pattern.FindStringSubmatch(line)

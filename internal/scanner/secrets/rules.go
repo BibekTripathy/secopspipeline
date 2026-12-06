@@ -14,10 +14,7 @@
 // policy block live credentials while only holding unverified guesses.
 package secrets
 
-import (
-	"bytes"
-	"regexp"
-)
+import "regexp"
 
 // Rule is one pattern-based detection.
 type Rule struct {
@@ -45,8 +42,8 @@ type Rule struct {
 	literals [][]byte
 }
 
-// init precomputes the byte form of every prefilter, so matching a line
-// allocates nothing.
+// init precomputes the byte form of every rule's literals and builds the
+// default prefilter, so matching a line allocates nothing.
 func init() {
 	for i := range DefaultRules {
 		lits := make([][]byte, len(DefaultRules[i].Literals))
@@ -59,24 +56,19 @@ func init() {
 	if defaultPrefilter, err = newPrefilter(DefaultRules); err != nil {
 		panic("secrets: building default prefilter: " + err.Error())
 	}
+	defaultEntry = prefilterEntry{n: len(DefaultRules), p: defaultPrefilter}
+	if len(DefaultRules) > 0 {
+		defaultEntry.first = &DefaultRules[0]
+	}
 }
 
 // defaultPrefilter is the prefilter for DefaultRules, built by init.
 var defaultPrefilter *prefilter
 
-// mayMatch reports whether a lowercased line could possibly match. A rule
-// with no prefilter always runs.
-func (r Rule) mayMatch(lowerLine []byte) bool {
-	if len(r.literals) == 0 {
-		return true
-	}
-	for _, lit := range r.literals {
-		if bytes.Contains(lowerLine, lit) {
-			return true
-		}
-	}
-	return false
-}
+// defaultEntry records the DefaultRules slice defaultPrefilter was built
+// for, so a later reassignment of DefaultRules can never be matched with an
+// automaton built for different rules.
+var defaultEntry prefilterEntry
 
 // DefaultRules is the built-in rule set.
 //
