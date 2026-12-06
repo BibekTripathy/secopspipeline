@@ -556,3 +556,13 @@ was changed.
 - Fix: `forget` now only does the time-based pruning; the cap (now the field `cap`) is
   enforced by `makeRoom`, called only when a new push is inserted. No assertion was
   weakened; the tests were written against the intended behaviour and failed on the old code first.
+
+## TestDemoValidConfigLoadsWithDefaults and TestDemoAccepts/trailing_slash (internal/config/demo_test.go), first run
+
+- Error: `demo.public_url: "https://demo.example.com/" must be only
+  scheme://host[:port], with no path, query or credentials`.
+- Suspected cause: a bug in the new code, not the tests. The spec allows a
+  public_url path of "" or "/", but validation reused validateOrigin as is,
+  which rejects any path.
+- Fix: validateDemo strips one trailing "/" before validateOrigin; any real
+  path, query or userinfo is still refused. No assertion was weakened.

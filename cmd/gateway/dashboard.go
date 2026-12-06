@@ -2,9 +2,7 @@ package main
 
 import (
 	"log/slog"
-	"net"
 	"net/http"
-	"strings"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/dashboard"
@@ -12,26 +10,6 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/transport/githttp"
 )
-
-// isLoopbackListen reports whether a listen address binds only to the local
-// machine: 127.0.0.0/8, ::1 or "localhost". An empty host (":9090") or an
-// unspecified one (0.0.0.0, ::) listens on every interface and is not
-// loopback. Anything unparseable is treated as non-loopback, the safe answer.
-func isLoopbackListen(addr string) bool {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		host = addr
-	}
-	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
-	if i := strings.IndexByte(host, '%'); i >= 0 { // IPv6 zone, e.g. ::1%lo
-		host = host[:i]
-	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
 
 // shouldMountDashboard decides whether the dashboard goes on the admin
 // listener. It accepts personal access tokens, so by default it is only
@@ -42,7 +20,7 @@ func shouldMountDashboard(adminListen string, cfg config.DashboardConfig) (mount
 	if !cfg.Enabled || adminListen == "" {
 		return false, ""
 	}
-	if cfg.AllowRemote || isLoopbackListen(adminListen) {
+	if cfg.AllowRemote || config.IsLoopbackListen(adminListen) {
 		return true, ""
 	}
 	return false, "dashboard is enabled but not mounted: admin_listen " + adminListen +

@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -46,7 +47,50 @@ type Config struct {
 	Dashboard DashboardConfig `yaml:"dashboard"`
 
 	Server ServerConfig `yaml:"server"`
+
+	// Demo turns the gateway into a public try-to-leak-a-secret site. Off by
+	// default; enabling it is refused unless the static safety rails in
+	// validateDemo hold.
+	Demo DemoConfig `yaml:"demo"`
 }
+
+// DemoConfig configures demo mode. Without Enabled none of it has any effect.
+type DemoConfig struct {
+	// Enabled switches demo mode on.
+	Enabled bool `yaml:"enabled"`
+	// PublicURL is the https origin visitors reach the demo at. Required when
+	// enabled.
+	PublicURL string `yaml:"public_url"`
+	// ResetInterval is how often the demo is wiped and reseeded. At least
+	// one minute when enabled.
+	ResetInterval time.Duration `yaml:"reset_interval"`
+	// ResetWait is how long a reset waits for in-flight pushes to finish
+	// before it proceeds.
+	ResetWait time.Duration `yaml:"reset_wait"`
+	// Caps bounds what an anonymous visitor can consume.
+	Caps DemoCaps `yaml:"caps"`
+}
+
+// DemoCaps are the abuse limits on an anonymous demo. When demo is enabled
+// every one must be positive.
+type DemoCaps struct {
+	// MaxPushBytes caps one push. It must stay within Cloudflare's 100 MiB
+	// request body limit, or the proxy rejects it before the gateway can.
+	MaxPushBytes int64 `yaml:"max_push_bytes"`
+	// PushesPerIPPerMinute is the sustained push rate per client address.
+	PushesPerIPPerMinute int `yaml:"pushes_per_ip_per_minute"`
+	// PushBurst is how many pushes one address may make back to back.
+	PushBurst int `yaml:"push_burst"`
+	// DecisionsPerIPPerMinute rate-limits approve/reject calls per address.
+	DecisionsPerIPPerMinute int `yaml:"decisions_per_ip_per_minute"`
+	// MaxHeldPushes bounds pushes waiting for a decision at once.
+	MaxHeldPushes int `yaml:"max_held_pushes"`
+	// MaxUpstreamRefs bounds refs in a demo upstream repo.
+	MaxUpstreamRefs int `yaml:"max_upstream_refs"`
+}
+
+// maxDemoPushBytes is Cloudflare's request body limit.
+const maxDemoPushBytes = 100 << 20
 
 // ServerConfig describes how clients reach the gateway when a reverse proxy
 // (cloudflared, nginx, a load balancer) sits in front of it.
@@ -280,6 +324,9 @@ type Repo struct {
 	PolicyFile string `yaml:"policy_file"`
 	// BaselineFile overrides the global baseline for this repo.
 	BaselineFile string `yaml:"baseline_file"`
+	// Demo marks a repository visitors may push to in demo mode. It requires
+	// demo.enabled.
+	Demo bool `yaml:"demo"`
 }
 
 type LogConfig struct {
@@ -331,6 +378,18 @@ func Default() *Config {
 		},
 		Server: ServerConfig{ClientIPHeader: "CF-Connecting-IP"},
 		Limits: LimitsConfig{AuthFailures: defaultGitAuthLimit()},
+		Demo: DemoConfig{
+			ResetInterval: 6 * time.Hour,
+			ResetWait:     10 * time.Minute,
+			Caps: DemoCaps{
+				MaxPushBytes:            5 << 20,
+				PushesPerIPPerMinute:    6,
+				PushBurst:               3,
+				DecisionsPerIPPerMinute: 10,
+				MaxHeldPushes:           50,
+				MaxUpstreamRefs:         200,
+			},
+		},
 	}
 }
 
@@ -438,6 +497,9 @@ func (c *Config) Validate() error {
 	if err := quarantine.CheckNames(names); err != nil {
 		return err
 	}
+	if err := c.validateDemo(names); err != nil {
+		return err
+	}
 	switch c.Log.Level {
 	case "", "debug", "info", "warn", "error":
 	default:
@@ -449,6 +511,155 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("log.format %q is not text or json", c.Log.Format)
 	}
 	return nil
+}
+
+// validateDemo applies the demo rails. Outside demo mode it only refuses a
+// repo marked demo, so a half-configured demo cannot run as a normal gateway.
+// names is the sorted repo names.
+func (c *Config) validateDemo(names []string) error {
+	d := c.Demo
+	if !d.Enabled {
+		for _, name := range names {
+			if c.Repos[name].Demo {
+				return fmt.Errorf("repos.%s.demo requires demo.enabled", name)
+			}
+		}
+		return nil
+	}
+	if d.PublicURL == "" {
+		return fmt.Errorf("demo: demo.public_url is required")
+	}
+	origin := strings.TrimSuffix(d.PublicURL, "/") // a lone trailing slash is allowed
+	if err := validateOrigin(origin); err != nil {
+		return fmt.Errorf("demo: demo.public_url: %w", err)
+	}
+	if u, _ := url.Parse(origin); u == nil || u.Scheme != "https" {
+		return fmt.Errorf("demo: demo.public_url %q must be an https origin", d.PublicURL)
+	}
+	if d.ResetInterval < time.Minute {
+		return fmt.Errorf("demo: demo.reset_interval must be at least 1m")
+	}
+	if d.ResetWait <= 0 {
+		return fmt.Errorf("demo: demo.reset_wait must be positive")
+	}
+	k := d.Caps
+	if k.MaxPushBytes <= 0 || k.PushesPerIPPerMinute <= 0 || k.PushBurst <= 0 ||
+		k.DecisionsPerIPPerMinute <= 0 || k.MaxHeldPushes <= 0 || k.MaxUpstreamRefs <= 0 {
+		return fmt.Errorf("demo: every demo.caps value must be greater than zero")
+	}
+	if k.MaxPushBytes > maxDemoPushBytes {
+		return fmt.Errorf("demo: demo.caps.max_push_bytes %d exceeds 100 MiB, Cloudflare's request body limit", k.MaxPushBytes)
+	}
+	v := c.Scan.Verify
+	for _, p := range []struct {
+		name string
+		on   bool
+	}{{"github", v.GitHub.Enabled}, {"slack", v.Slack.Enabled}, {"aws", v.AWS.Enabled}} {
+		if p.on {
+			return fmt.Errorf("demo: scan.verify.%s.enabled must be false: visitors' secrets must never be sent to a provider", p.name)
+		}
+	}
+	if c.AdminListen != "" && !IsLoopbackListen(c.AdminListen) {
+		return fmt.Errorf("demo: admin_listen %q must be empty or a loopback address", c.AdminListen)
+	}
+	if c.Upstream.SSHKeyPath != "" || c.Upstream.KnownHostsPath != "" {
+		return fmt.Errorf("demo: upstream.ssh_key_path and upstream.known_hosts_path must be empty: a demo instance holds no real upstream credentials")
+	}
+	if len(c.DemoRepos()) == 0 {
+		return fmt.Errorf("demo: at least one repo must set demo: true")
+	}
+	dataAbs, err := filepath.Abs(c.DataDir)
+	if err != nil {
+		return fmt.Errorf("demo: data_dir: %w", err)
+	}
+	for _, name := range names {
+		p, err := LocalRepoPath(c.Repos[name].URL)
+		if err != nil {
+			return fmt.Errorf("demo: repo %q: %w", name, err)
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return fmt.Errorf("demo: repo %q: %w", name, err)
+		}
+		if !StrictlyInside(dataAbs, abs) {
+			return fmt.Errorf("demo: repo %q: url %q must be a local path strictly inside data_dir (%s)", name, c.Repos[name].URL, dataAbs)
+		}
+	}
+	return nil
+}
+
+// LocalRepoPath returns the filesystem path of a repo url that is a plain
+// path or a file:// URL. Any other scheme, scp-style host:path or ssh://
+// address is an error. The path is not made absolute.
+func LocalRepoPath(raw string) (string, error) {
+	if strings.HasPrefix(raw, "file://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return "", fmt.Errorf("url %q is not valid", raw)
+		}
+		if u.Host != "" && u.Host != "localhost" {
+			return "", fmt.Errorf("url %q must be a local path, not a remote host", raw)
+		}
+		if u.Path == "" {
+			return "", fmt.Errorf("url %q has no path", raw)
+		}
+		return u.Path, nil
+	}
+	if strings.Contains(raw, "://") {
+		return "", fmt.Errorf("url %q must be a local path or file:// URL, not a network remote", raw)
+	}
+	if i := strings.IndexByte(raw, ':'); i >= 0 && !strings.Contains(raw[:i], "/") {
+		return "", fmt.Errorf("url %q looks like an scp-style remote; it must be a local path", raw)
+	}
+	return raw, nil
+}
+
+// StrictlyInside reports whether child lies inside dir and is not dir itself.
+// Both must be absolute and clean.
+func StrictlyInside(dir, child string) bool {
+	rel, err := filepath.Rel(dir, child)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// DemoRepos returns the names of repos marked demo, sorted.
+func (c *Config) DemoRepos() []string {
+	var out []string
+	for name, r := range c.Repos {
+		if r.Demo {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// IsDemoRepo reports whether name is a demo repo. Always false unless demo
+// mode is enabled.
+func (c *Config) IsDemoRepo(name string) bool {
+	return c.Demo.Enabled && c.Repos[name].Demo
+}
+
+// IsLoopbackListen reports whether a listen address binds only to the local
+// machine: 127.0.0.0/8, ::1 or "localhost". An empty host (":9090") or an
+// unspecified one (0.0.0.0, ::) listens on every interface and is not
+// loopback. Anything unparseable is treated as non-loopback, the safe answer.
+func IsLoopbackListen(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if i := strings.IndexByte(host, '%'); i >= 0 { // IPv6 zone, e.g. ::1%lo
+		host = host[:i]
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // validateVerify checks scan.verify and rejects the removed verify_secrets.
@@ -513,6 +724,9 @@ func (c *Config) QuarantineDir() string { return filepath.Join(c.DataDir, "quara
 func (c *Config) AuditLogPath() string  { return filepath.Join(c.DataDir, "audit.jsonl") }
 func (c *Config) ReportsDir() string    { return filepath.Join(c.DataDir, "reports") }
 func (c *Config) SocketPath() string    { return filepath.Join(c.DataDir, "hook.sock") }
+
+// DemoDir holds demo-mode state.
+func (c *Config) DemoDir() string { return filepath.Join(c.DataDir, "demo") }
 
 // AdvisoryCacheDir holds fetched vulnerability records.
 func (c *Config) AdvisoryCacheDir() string { return filepath.Join(c.DataDir, "advisories") }

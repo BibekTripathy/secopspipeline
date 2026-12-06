@@ -41,8 +41,8 @@ func TestIsLoopbackListen(t *testing.T) {
 		{"garbage", false},
 	}
 	for _, tt := range tests {
-		if got := isLoopbackListen(tt.addr); got != tt.want {
-			t.Errorf("isLoopbackListen(%q) = %v, want %v", tt.addr, got, tt.want)
+		if got := config.IsLoopbackListen(tt.addr); got != tt.want {
+			t.Errorf("config.IsLoopbackListen(%q) = %v, want %v", tt.addr, got, tt.want)
 		}
 	}
 }
