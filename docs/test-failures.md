@@ -639,3 +639,22 @@ was changed.
 - Fix: holds.go renders the sentinel's text once (`ErrResetting.Error()+"."`).
   No other place in internal/demo/web builds a resetting message. The existing
   assertions were kept; one was added. No assertion was weakened.
+
+## TestDashboardDOMRedactionPublicDemo (test/e2e/dashboard_dom_public_test.go), first run
+
+- Error: in headless Chromium, submitting the approve form on
+  `/demo/holds/{id}` answered `Refused: This request did not come from this
+  site, so it was refused.` (403); the script reported "the refusal does not
+  show the masked excerpt of the secret". The Go e2e test
+  (`TestDemoPublicEndToEnd`), which posts with an explicit `Origin` header,
+  passed.
+- Suspected cause: a bug in the production code, not the test. The public pages
+  sent `Referrer-Policy: no-referrer`. Under that policy a browser's
+  form-navigation POST carries `Origin: null` (Fetch spec, "append a request
+  Origin header"), so the handlers' Origin check (`Origin` must equal the public
+  origin) refused every real browser, while curl-style clients that set the
+  header themselves worked.
+- Fix: `securityHeaders` in `internal/demo/web/web.go` now sends
+  `Referrer-Policy: same-origin`: the real Origin goes to this site and no
+  referrer goes anywhere else. The Origin check and the browser test were not
+  changed or loosened.

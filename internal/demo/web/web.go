@@ -37,10 +37,15 @@ var demoCSS []byte
 
 // securityHeaders go on every public response, errors included. The CSP has no
 // script source at all; the pages need none.
+//
+// Referrer-Policy is same-origin, not no-referrer: a browser submitting a form
+// under no-referrer sends "Origin: null" on the POST, so the Origin check of
+// the approve and reject handlers would refuse every real visitor. same-origin
+// sends the real Origin to this site and nothing to anyone else.
 var securityHeaders = map[string]string{
 	"Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 	"X-Content-Type-Options":  "nosniff",
-	"Referrer-Policy":         "no-referrer",
+	"Referrer-Policy":         "same-origin",
 	"Cache-Control":           "no-store",
 	"X-Frame-Options":         "DENY",
 }
