@@ -93,10 +93,19 @@ type Info struct {
 	Peer netip.Addr
 	// ViaProxy is true when Peer is a trusted proxy.
 	ViaProxy bool
+	// Visitor, when non-empty, is an anonymised stand-in for Client set by
+	// the Resolver's anonymiser. ClientString (and so LogAttrs) then renders
+	// it instead of the address, so logs never name the raw client. Client
+	// itself stays valid for memory-only uses such as limiter keys.
+	Visitor string
 }
 
-// ClientString renders Client for logs, "unknown" when invalid.
+// ClientString renders the client for logs: Visitor when set, otherwise
+// Client, "unknown" when invalid.
 func (i Info) ClientString() string {
+	if i.Visitor != "" {
+		return i.Visitor
+	}
 	if !i.Client.IsValid() {
 		return "unknown"
 	}
@@ -123,6 +132,15 @@ func (i Info) LogAttrs() []any {
 type Resolver struct {
 	trusted []netip.Prefix
 	header  string
+	anon    func(netip.Addr) string
+}
+
+// SetAnonymiser makes Resolve fill Info.Visitor with f(client), so log lines
+// carry the anonymised value instead of the address. Call it before serving;
+// it is not safe to call concurrently with Resolve. nil (the default) keeps
+// the plain behaviour.
+func (r *Resolver) SetAnonymiser(f func(netip.Addr) string) {
+	r.anon = f
 }
 
 // New builds a Resolver from configuration values.
@@ -167,6 +185,14 @@ func parsePeer(remoteAddr string) netip.Addr {
 // Resolve returns the client address for req. Headers are consulted only if
 // the direct peer is a trusted proxy.
 func (r *Resolver) Resolve(req *http.Request) Info {
+	info := r.resolve(req)
+	if r != nil && r.anon != nil {
+		info.Visitor = r.anon(info.Client)
+	}
+	return info
+}
+
+func (r *Resolver) resolve(req *http.Request) Info {
 	peer := parsePeer(req.RemoteAddr)
 	info := Info{Client: peer, Peer: peer}
 	if !r.isTrusted(peer) {
