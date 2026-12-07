@@ -531,6 +531,8 @@ demo:
     decisions_per_ip_per_minute: 10
     max_held_pushes: 50
     max_upstream_refs: 200
+    feed_max_streams: 100
+    feed_streams_per_ip: 3
 
 repos:
   demo/playground:
@@ -550,9 +552,12 @@ repos:
 | `demo.caps.decisions_per_ip_per_minute` | `10` | Approve and reject posts per visitor on the public pages, in any 60 seconds. |
 | `demo.caps.max_held_pushes` | `50` | Pending holds across the demo repos. When reached, every push into a demo repo is refused until the next reset. |
 | `demo.caps.max_upstream_refs` | `200` | Branches across the demo upstreams. A push that would exceed it is refused with "demo is full". |
+| `demo.caps.feed_max_streams` | `100` | Open live-feed streams (`GET /demo/events`) across all visitors. When reached, a new stream gets `503` with `Retry-After: 30`. |
+| `demo.caps.feed_streams_per_ip` | `3` | Open live-feed streams per visitor (the salted hash). Must not exceed `feed_max_streams`. Excess gets the same `503`. |
 | `repos.<name>.demo` | `false` | Marks a repo visitors may push to. Requires `demo.enabled`. |
 
-Every `demo.caps` value must be greater than zero.
+Every `demo.caps` value must be greater than zero, and `feed_streams_per_ip`
+must not exceed `feed_max_streams`.
 
 ### Startup rails
 
@@ -568,6 +573,7 @@ the disk by `demo.CheckStartup`, at `serve` and `demo reset`.
 | `demo.reset_interval` is at least a minute | `demo: demo.reset_interval must be at least 1m` |
 | `demo.reset_wait` is positive | `demo: demo.reset_wait must be positive` |
 | every `demo.caps` value is positive | `demo: every demo.caps value must be greater than zero` |
+| `feed_streams_per_ip` is at most `feed_max_streams` | `demo: demo.caps.feed_streams_per_ip N exceeds demo.caps.feed_max_streams M` |
 | `max_push_bytes` is at most 100 MiB | `demo: demo.caps.max_push_bytes N exceeds 100 MiB, Cloudflare's request body limit` |
 | no `scan.verify` provider is enabled | `demo: scan.verify.<github\|slack\|aws>.enabled must be false: ...` |
 | `admin_listen` is empty or loopback | `demo: admin_listen "..." must be empty or a loopback address` |
@@ -605,8 +611,10 @@ half-configured demo cannot run as an ordinary gateway.
   visitor is `demo-visitor:<16 hex chars>`, a salted hash, never the address.
   The salt is in memory only and changes at every reset and restart.
 - **Public pages.** The public listener serves a landing page, the held
-  pushes (decidable by anyone, with a note), and what reached the upstream. Any
-  other path there is a 404. These pages exist only in demo mode.
+  pushes (decidable by anyone, with a note), and what reached the upstream. The
+  landing page also shows a read-only live feed of verdicts, fed by one script
+  and a server-sent events stream (see [the demo guide](demo.md#live-feed)).
+  Any other path there is a 404. These pages exist only in demo mode.
 
 `gateway demo reset -config <file>` runs a reset by hand, against a running or
 stopped gateway; it refuses unless demo mode is enabled and the disk rails

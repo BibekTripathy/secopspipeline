@@ -64,8 +64,9 @@ Derived from `Cloud & Security Project Ideas.pdf`, which sets the MVP at
       caps. It refuses to start unless a set of safety rails hold (local
       upstreams inside `data_dir`, no credential verification, loopback admin
       listener, no upstream keys). Visitors are logged and audited by a salted
-      hash, never an address. Public server-rendered pages (landing, held
-      pushes, upstream) need no JavaScript. Everything is wiped on a schedule
+      hash, never an address. Public server-rendered pages (held pushes,
+      upstream) need no JavaScript; the landing page adds a read-only live feed
+      of verdicts through one script. Everything is wiped on a schedule
       (UTC multiples of `reset_interval`) or with `gateway demo reset`, and
       the audit chain restarts. Deployment files are in `deploy/demo/`. The
       hosted instance at gateway.bibektripathy.com is not live yet.

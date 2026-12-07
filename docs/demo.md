@@ -5,6 +5,13 @@ the runbook for running it. It is a separate gateway instance, with its own
 container, volume and config, in [`deploy/demo/`](../deploy/demo/).
 
 - [What it is](#what-it-is)
+- [Live feed](#live-feed)
+  - [What a visitor sees](#what-a-visitor-sees)
+  - [What an event contains](#what-an-event-contains)
+  - [Behaviour](#behaviour)
+  - [Limits](#limits)
+  - [SSE through Cloudflare Tunnel](#sse-through-cloudflare-tunnel)
+  - [Troubleshooting the live feed](#troubleshooting-the-live-feed)
 - [Threat model and safety rails](#threat-model-and-safety-rails)
 - [Bring-up with Dockge](#bring-up-with-dockge)
 - [Routing: cloudflared](#routing-cloudflared)
@@ -51,6 +58,8 @@ What a visitor can do:
   short SHA, the commit time (UTC), the subject masked and cut to 72
   characters, and the author's initials (up to three; no name, no email).
   When nothing has been released the page says so.
+- **Watch the live feed** on the landing page: a read-only list of the
+  gateway's recent verdicts ([Live feed](#live-feed)).
 
 The public listener serves exactly these routes, and everything else is a
 404, whatever the method:
@@ -63,15 +72,21 @@ The public listener serves exactly these routes, and everything else is a
 | `GET /demo/holds/{id}` | one hold |
 | `POST /demo/holds/{id}/approve`, `.../reject` | a decision, with a required note |
 | `GET /demo/upstream` | what reached the upstream |
+| `GET /static/feed.js` | the landing page's feed script, the only script on the site |
+| `GET /demo/events` | the [live feed](#live-feed), as server-sent events |
 | the git endpoints | `info/refs` and `git-receive-pack` under `/<repo>.git/` (not `git-upload-pack`) |
 
 That includes `/metrics`, `/healthz`, `/readyz`, `/api/` and `/dashboard/`.
 A hold that belongs to a non-demo repo is a 404 too, the same as an unknown
-id. The pages are server-rendered with no JavaScript. Their CSP is
-`default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self';
-frame-ancestors 'none'; base-uri 'none'`, and every dynamic page is checked for
-credential-shaped text before it is sent (a page that trips the check is
-replaced by a fixed error).
+id. Apart from the landing page's feed script, the pages are server-rendered
+with no JavaScript. Their CSP is `default-src 'none'; style-src 'self';
+img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+and every dynamic page is checked for credential-shaped text before it is sent
+(a page that trips the check is replaced by a fixed error). The landing page
+has its own CSP, `default-src 'none'; script-src 'self'; connect-src 'self';
+style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none';
+base-uri 'none'; require-trusted-types-for 'script'`, which is what lets the
+feed script open its stream. The event stream itself keeps the CSP above.
 
 **Public forms.** A decision form carries a CSRF token: the `demo_csrf` cookie
 (`Secure`, `HttpOnly`, `SameSite=Strict`, path `/demo/`) plus a hidden field
@@ -89,6 +104,190 @@ reports, and the upstream repository (recreated empty), and restarts the
 audit chain. Users and tokens are kept. The landing page shows the next reset
 time. A hold that nobody reviews is also reclaimed by `hold_expiry`, which is
 set to the reset interval.
+
+---
+
+## Live feed
+
+The landing page shows a live list of what the gateway just did: pushes that
+were released, blocked or held, and decisions on held pushes. The feed only
+reads the audit log. A visitor cannot change anything through it.
+
+### What a visitor sees
+
+The feed polls the audit log every 500 ms. Each entry whose verdict is
+`release`, `block`, `hold`, `approved`, `rejected` or `expired` becomes one
+event, of type `released`, `blocked`, `held`, `approved`, `rejected` or
+`expired`. Other verdicts (forwarded pushes, forward failures, demo resets)
+make no event.
+
+The page keeps the 20 newest events, newest first. Each line reads as the rule
+label from the landing page's own list (the first rule, then "and N more"),
+the outcome and a relative time, for example `<rule> · blocked · 2 min ago`.
+A push with no rules reads "A push was released", or "A push · blocked" (or
+"A push · held for review"). The times refresh every 5 seconds. The line next to the heading says "Live" or
+"Reconnecting…". Without JavaScript the list stays empty, and a notice says the
+feed needs it.
+
+### What an event contains
+
+An event is a JSON object with exactly four keys. For example (the values are
+illustrative):
+
+```json
+{"type":"held","rules":["aws-access-key-id"],"severity":{"high":1},"time":"2026-12-07T10:00:00Z"}
+```
+
+- `type`: one of the six types above.
+- `rules`: the sorted, unique ids of the push's unsuppressed SARIF findings
+  whose rule id is on the allowlist below. Empty when the report is not
+  readable, or is still missing after 2 seconds.
+- `severity`: the number of unsuppressed findings at each severity (`info`,
+  `low`, `medium`, `high`, `critical`). These counts are not filtered by the
+  allowlist.
+- `time`: the audit entry's time, in UTC, to the second.
+
+Rule ids and severities come from the push's report, not from the audit entry.
+
+An event **never** contains:
+
+- secret material, not even masked: no matched text, no excerpt, no partial
+  value or hash of a finding;
+- a visitor hash, or any address;
+- a note or a reason, from a scan or from a hold decision;
+- a ref, branch, repository name, push id, author, commit text or path.
+
+**Allowlist.** A rule id reaches an event only if the scanners compiled into
+this binary can emit it: the secrets and IaC default rules, the three signature
+ids (`commit-signature-invalid`, `commit-signature-untrusted`,
+`commit-unsigned`), the three `*.skipped` notices, and dependency advisory ids
+in four strict shapes (`GHSA-`, `CVE-`, `GO-` and `PYSEC-`). Any other id is
+dropped. The list is in [`internal/demo/feed/rules.go`](../internal/demo/feed/rules.go).
+
+**Credential guard.** Every encoded event goes through the gateway's response
+scanner before it is sent. If the scanner finds a credential, the event is
+dropped for every stream, and the error log `feed event dropped by the
+credential guard` names the rules that matched. This is a backstop: the four
+keys above should never hold a credential.
+
+### Behaviour
+
+- **On connect**, a visitor gets the last 20 events, oldest first.
+- **Resume.** The browser sends `Last-Event-ID` when it reconnects. Event ids
+  are `<tag>.<n>`, where `<tag>` is the first 8 hex characters of the demo
+  epoch and `<n>` is the feed's sequence number. If the id is from the current
+  epoch and its event is still in the in-memory ring (200 events), the stream
+  sends the events after it. Otherwise it sends a `reset` event, then the last
+  20 events.
+- **At a demo reset**, scheduled or `gateway demo reset`, the feed starts over:
+  a new epoch, an empty ring, and a `reset` event (`id: <tag>.0`, data `{}`) to
+  every open stream. The page empties its list and says "The demo was just
+  reset."
+- **After a gateway restart**, the feed reads the audit log from its start, so
+  the ring refills with the events of the current cycle. Their ids do not
+  change, so a resume still works within the same epoch.
+- **Heartbeats.** Every open stream gets a `: hb` comment line every 15 seconds,
+  whether or not events are flowing. It is not an event, and the page ignores it.
+- **Reconnect.** The server sends `retry: 5000`, so a dropped stream reconnects
+  after 5 seconds.
+- **Shutdown.** The gateway closes every stream before it shuts its servers down.
+
+### Limits
+
+| Limit | Default | Setting |
+|---|---|---|
+| Open streams, all visitors | `100` | `demo.caps.feed_max_streams` |
+| Open streams per visitor | `3` | `demo.caps.feed_streams_per_ip` |
+
+A stream over either limit gets `503` with `Retry-After: 30` and the body
+`live feed is full, try again shortly`. The per-visitor count uses the same
+salted visitor key as the other demo limits. A refusal is not logged.
+
+Each stream holds a buffer of 32 events. A stream that falls that far behind is
+closed, rather than being allowed to hold events back for everyone else. This is
+not logged either. The browser reconnects after 5 seconds and resumes if its
+last id is still in the ring.
+
+### SSE through Cloudflare Tunnel
+
+**This has not been checked through the real tunnel.** The demo is not live
+yet (see [`ROADMAP.md`](ROADMAP.md)), and nothing in this repository can reach
+`gateway.bibektripathy.com`. What follows is a list of checks for the operator,
+not a record of a test.
+
+The gateway sends what an event stream needs: `Content-Type:
+text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`, a
+cleared write deadline, and a heartbeat every 15 seconds. Whether Cloudflare
+passes the stream through as written is what the checks below establish.
+
+1. **Headers and first bytes.**
+
+   ```sh
+   curl -N -H 'Accept: text/event-stream' https://gateway.bibektripathy.com/demo/events
+   ```
+
+   It should print `retry: 5000` at once. Then push from another terminal,
+   with the commands from the landing page, and watch the stream. The event
+   should arrive within a few seconds: the feed waits up to 2 seconds for the
+   scan report, then polls every 500 ms. Events arriving in bursts, or only
+   when the connection closes, mean something between the origin and the
+   terminal is buffering.
+
+2. **Heartbeat and idle timeout.** With no pushes, leave the command running.
+   A `: hb` line should appear every 15 seconds, and the connection should stay
+   up well beyond 100 seconds, ideally for several minutes. Cloudflare's proxy
+   has an idle timeout for origin responses, which Cloudflare documents as 100
+   seconds; the heartbeat keeps bytes moving under it. Confirm the figure in the
+   current Cloudflare documentation before relying on it.
+
+3. **WAF rate limit.** The rule in
+   [Outer rate limit: Cloudflare WAF](#outer-rate-limit-cloudflare-waf) allows
+   20 requests per 10 seconds per IP. A stream is one request, and a stream
+   that drops reconnects every 5 seconds, which is 2 requests per 10 seconds.
+   A visitor with several tabs open can do more. Either exclude the path from
+   that rule, since the gateway caps streams itself:
+
+   ```text
+   (http.host eq "gateway.bibektripathy.com" and not http.request.uri.path eq "/demo/events")
+   ```
+
+   or keep the rule and check the firewall events log for blocks on
+   `/demo/events`.
+
+4. **No buffering transform.** No Compression Rule, Transform Rule or Cache Rule
+   should match `/demo/events`. A compression or body transform that buffers
+   would hold events back. The headers above do not guarantee that Cloudflare
+   leaves the stream alone; check 1 is the real test.
+
+5. **cloudflared.** Nothing in [`deploy/demo/`](../deploy/demo/) or this runbook
+   sets a cloudflared option for streaming, and none should be needed. If check
+   1 shows buffering, look at the Cloudflare settings in checks 3 and 4 first.
+
+### Troubleshooting the live feed
+
+- **"live feed is full".** The stream was refused with `503`, because either
+  `feed_max_streams` or `feed_streams_per_ip` is reached. The page shows
+  "Reconnecting…" and stays there, because `EventSource` does not retry a `503`.
+  The page must be reloaded to try again. The body `live feed is full, try again
+  shortly` shows only when `/demo/events` is opened directly. Raise the caps in
+  [`demo.caps`](configuration.md#demo-mode) if real use needs it. If the feed is
+  full with few visitors, check `server.trusted_proxies`
+  ([how](#trusted_proxies-and-the-shared-network)): when `CF-Connecting-IP` is
+  ignored, every visitor is keyed by cloudflared's address, so all of them share
+  the same three streams.
+- **The feed stops after a tampering error.** The gateway logs, at error level,
+  `audit log failed verification; the feed stops until the next demo reset`,
+  with an `error` attribute that names the break (a hash mismatch, for example).
+  It logs this only after a 5-second grace period, so a reset still being written
+  is not reported as tampering. After that line no new events reach any page
+  until the next reset, scheduled or by hand. The gateway keeps running and
+  keeps accepting pushes. Find the break with `docker exec gateway-demo gateway
+  audit -verify -config /etc/gateway/gateway.yaml` ([Watching it](#watching-it)).
+- **`audit log restarted; waiting for demo reset`** (info). The audit log was
+  replaced or shrank, or it broke while the demo's epoch was changing. A reset
+  normally follows within seconds, and the page then gets its `reset` event; the
+  watcher notices a reset within about 2 seconds. If the line stays, the log
+  changed without a demo reset, and the feed waits for the next one.
 
 ---
 
@@ -347,6 +546,9 @@ two seconds.
   the server's memory. It is replaced at every reset and every restart, so a
   hash cannot be linked across resets, and it cannot be reversed without the
   salt. The same hash keys the push and decision rate limits.
+- The live feed shows only the four event fields described in [Live feed](#what-an-event-contains).
+  Its in-memory ring of recent events holds those same keys, is cleared at every
+  reset, and is rebuilt from the audit log at startup. It never carries a visitor hash.
 - The audit log, the database and the gateway's own logs never contain a raw
   visitor address. That is tested by searching the data directory and the
   captured logs.
@@ -368,6 +570,7 @@ two seconds.
 | `scan.timeout` | `60s` | A push cannot occupy the CPU for long |
 | `limits.max_concurrent_pushes` | `2` | Extra pushes wait out a 503 |
 | `demo.caps.pushes_per_ip_per_minute`, `push_burst` | `6`, `3` | Per visitor (the salted hash), anonymous pushes only |
+| `demo.caps.feed_max_streams`, `feed_streams_per_ip` | `100`, `3` | Open live-feed streams, in total and per visitor ([Live feed](#limits)) |
 | `limits.pushes_per_minute`, `push_burst` | `30`, `10` | Per user name; an anonymous visitor's name is their hash, so this is per visitor too, not shared |
 | `demo.caps.max_push_bytes`, `scan.max_push_bytes` | 5 MiB | Small, and far under Cloudflare's 100 MB |
 | `tmpfs` | 64 MB each | `/tmp` and `HOME` cannot grow |
@@ -380,6 +583,7 @@ What a visitor sees when a limit trips:
 | Too many pushes from one visitor | `429`, with `Retry-After` |
 | Too many approve/reject calls | `429`, with `Retry-After`, on the page |
 | Gateway busy (`max_concurrent_pushes`) | `503`, with `Retry-After` |
+| Too many live-feed streams | `503`, with `Retry-After: 30`: "live feed is full, try again shortly" |
 | Push over the size cap | `413` |
 | Reset in progress | `503`, with `Retry-After: 60`: "demo is resetting; try again in a minute" (pushes, and approve/reject posts) |
 | Too many holds or refs | refused with `remote:` "demo is full, next reset at <time>" |
@@ -411,6 +615,8 @@ push, so they reach the terminal as `remote:` lines.
   decision forms; the commit list is in the admin dashboard, which visitors
   cannot reach.
 - **The admin dashboard is not reachable** ([above](#watching-it)).
+- **The live feed has not been checked through Cloudflare.** See
+  [SSE through Cloudflare Tunnel](#sse-through-cloudflare-tunnel).
 - It is one container on one laptop: a power or thermal event takes it down,
   and `restart: unless-stopped` brings it back with its data.
 
