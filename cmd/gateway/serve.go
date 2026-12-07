@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/audit"
@@ -31,6 +32,10 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/upstream"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/verify"
 )
+
+// cutOffGrace bounds how long a forced shutdown waits for the handlers of
+// connections it just dropped to record their outcome and clean up.
+const cutOffGrace = 5 * time.Second
 
 func runServe(args []string) error {
 	fs := flagSet("serve")
@@ -223,9 +228,20 @@ func runServe(args []string) error {
 	if err := hookSrv.Listen(); err != nil {
 		return err
 	}
-	defer hookSrv.Close()
+	// Closed explicitly at the end of a clean shutdown, so that "gateway
+	// stopped" really is the last line; the defer covers every early return.
+	closeHook := sync.OnceFunc(func() { hookSrv.Close() })
+	defer closeHook()
+
+	// ctx (the signal context) means "stop accepting new work". It must not
+	// reach a decision that is already being made: a push scanned when SIGTERM
+	// arrives is owed its real verdict, so the hook server decides on a
+	// separate work context. It is cancelled only after the drain, or when the
+	// drain deadline passes and in-flight scans have to be aborted.
+	workCtx, cancelWork := context.WithCancel(context.Background())
+	defer cancelWork()
 	go func() {
-		if err := hookSrv.Serve(ctx); err != nil {
+		if err := hookSrv.Serve(workCtx); err != nil {
 			log.Error("hook server stopped", "error", err)
 		}
 	}()
@@ -365,18 +381,63 @@ func runServe(args []string) error {
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 
+	// The drain: on the signal, stop accepting and wait (up to
+	// server.shutdown_timeout) for pushes already in flight. runServe waits
+	// for it, because net/http's ListenAndServe returns the moment Shutdown
+	// is called, not when it finishes. The channel carries whether the
+	// deadline was hit.
+	drained := make(chan bool, 1)
 	go func() {
 		<-ctx.Done()
 		log.Info("shutting down; waiting for in-flight pushes")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
 		// Event streams never end on their own, so close them first or
 		// Shutdown waits for them until its deadline.
 		dr.CloseFeed()
-		if adminSrv != nil {
-			adminSrv.Shutdown(shutdownCtx)
+
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+		defer cancel()
+		var (
+			wg      sync.WaitGroup
+			mu      sync.Mutex
+			expired bool
+		)
+		shutdown := func(name string, srv *http.Server) {
+			defer wg.Done()
+			if err := srv.Shutdown(shutdownCtx); err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					mu.Lock()
+					expired = true
+					mu.Unlock()
+					return
+				}
+				log.Warn("shutdown", "server", name, "error", err)
+			}
 		}
-		httpSrv.Shutdown(shutdownCtx)
+		wg.Add(1)
+		go shutdown("git", httpSrv)
+		if adminSrv != nil {
+			wg.Add(1)
+			go shutdown("admin", adminSrv)
+		}
+		wg.Wait()
+
+		if expired {
+			log.Warn("shutdown deadline reached; cutting off in-flight pushes",
+				"in_flight", g.InFlight(), "shutdown_timeout", cfg.Server.ShutdownTimeout.String())
+			// Abort the scans first, then drop the connections.
+			cancelWork()
+			if adminSrv != nil {
+				adminSrv.Close()
+			}
+			httpSrv.Close()
+			// Handlers need a moment to notice, record and clean up; keep
+			// the audit log and database open that long, but not forever.
+			for end := time.Now().Add(cutOffGrace); g.InFlight() > 0 && time.Now().Before(end); {
+				time.Sleep(25 * time.Millisecond)
+			}
+		}
+		cancelWork()
+		drained <- expired
 	}()
 
 	log.Info("gateway listening",
@@ -389,6 +450,9 @@ func runServe(args []string) error {
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serve: %w", err)
 	}
+	// ListenAndServe returned because Shutdown was called, which does not mean
+	// the drain is over. Nothing below may run until it is.
+	deadlineHit := <-drained
 	stop()
 	<-retrierDone
 	<-anchorDone
@@ -400,7 +464,14 @@ func runServe(args []string) error {
 		}
 		cancel()
 	}
-	log.Info("gateway stopped")
+	// Waits for hook verdicts still being written; the audit log and the
+	// database close after this, via their defers.
+	closeHook()
+	if deadlineHit {
+		log.Warn("gateway stopped", "shutdown_deadline_reached", true)
+	} else {
+		log.Info("gateway stopped")
+	}
 	return nil
 }
 

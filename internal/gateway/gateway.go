@@ -596,6 +596,14 @@ func (g *Gateway) register(push *quarantine.Push, id auth.Identity) {
 	g.inflight[push.ID] = &inflightPush{push: push, identity: id}
 }
 
+// InFlight reports how many pushes are between the quarantine being created
+// and their verdict being taken: the pushes a shutdown would cut off.
+func (g *Gateway) InFlight() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.inflight)
+}
+
 func (g *Gateway) lookup(pushID string) *inflightPush {
 	g.mu.Lock()
 	defer g.mu.Unlock()

@@ -331,3 +331,47 @@ func TestGitAuthFailuresInvalid(t *testing.T) {
 		t.Errorf("Validate = %v, want limits.auth_failures: free_attempts error", err)
 	}
 }
+
+func TestServerShutdownTimeout(t *testing.T) {
+	if got := Default().Server.ShutdownTimeout; got != 30*time.Second {
+		t.Errorf("default server.shutdown_timeout = %v, want 30s", got)
+	}
+
+	load := func(body string) (*Config, error) {
+		path := filepath.Join(t.TempDir(), "gateway.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+
+	cfg, err := load("server:\n  shutdown_timeout: 90s\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.ShutdownTimeout != 90*time.Second {
+		t.Errorf("parsed server.shutdown_timeout = %v, want 90s", cfg.Server.ShutdownTimeout)
+	}
+	// A server block that does not mention it keeps the default.
+	cfg, err = load("server:\n  client_ip_header: \"\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.ShutdownTimeout != 30*time.Second {
+		t.Errorf("unset server.shutdown_timeout = %v, want the 30s default", cfg.Server.ShutdownTimeout)
+	}
+	// Zero is allowed: cut off in-flight pushes at once.
+	if cfg, err = load("server:\n  shutdown_timeout: 0s\n"); err != nil || cfg.Server.ShutdownTimeout != 0 {
+		t.Errorf("shutdown_timeout 0s: cfg=%+v err=%v", cfg.Server, err)
+	}
+
+	const want = "server.shutdown_timeout must not be negative"
+	if _, err := load("server:\n  shutdown_timeout: -1s\n"); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Load negative = %v, want error containing %q", err, want)
+	}
+	c := Default()
+	c.Server.ShutdownTimeout = -time.Nanosecond
+	if err := c.Validate(); err == nil || err.Error() != want {
+		t.Errorf("Validate negative = %v, want exactly %q", err, want)
+	}
+}

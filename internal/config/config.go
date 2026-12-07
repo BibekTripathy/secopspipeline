@@ -124,6 +124,12 @@ type ServerConfig struct {
 	// the trusted proxy (CF-Connecting-IP for Cloudflare). An empty string
 	// means X-Forwarded-For only, which is always the fallback.
 	ClientIPHeader string `yaml:"client_ip_header"`
+	// ShutdownTimeout is how long `gateway serve` waits, after SIGTERM or
+	// SIGINT, for pushes already in flight before it aborts their scans and
+	// drops their connections. Zero does not wait at all. Whoever stops the
+	// process (a container runtime's stop grace period, a systemd
+	// TimeoutStopSec) must allow at least this plus a few seconds.
+	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"`
 }
 
 // DashboardConfig controls the reviewer web dashboard, served from the admin
@@ -395,7 +401,7 @@ func Default() *Config {
 			SessionTTL: 8 * time.Hour,
 			LoginLimit: defaultAuthLimit(),
 		},
-		Server: ServerConfig{ClientIPHeader: "CF-Connecting-IP"},
+		Server: ServerConfig{ClientIPHeader: "CF-Connecting-IP", ShutdownTimeout: 30 * time.Second},
 		Limits: LimitsConfig{AuthFailures: defaultGitAuthLimit()},
 		Demo: DemoConfig{
 			ResetInterval: 6 * time.Hour,
@@ -503,6 +509,9 @@ func (c *Config) Validate() error {
 	}
 	if err := clientip.ValidateHeader(c.Server.ClientIPHeader); err != nil {
 		return fmt.Errorf("server.client_ip_header: %w", err)
+	}
+	if c.Server.ShutdownTimeout < 0 {
+		return fmt.Errorf("server.shutdown_timeout must not be negative")
 	}
 	names := make([]string, 0, len(c.Repos))
 	for name := range c.Repos {

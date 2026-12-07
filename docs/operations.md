@@ -582,8 +582,15 @@ The gateway is a single binary and the schema uses `CREATE TABLE IF NOT
 EXISTS`, so upgrading is: stop, swap, start.
 
 Before restarting, be aware that **held pushes survive but in-flight ones do
-not** — a push being scanned when the process dies is simply rejected, which
-is the safe outcome. Drain by stopping accepting pushes first if you care.
+not** if the process is killed — a push being scanned when the process dies is
+simply rejected, which is the safe outcome. A normal stop (SIGTERM, which
+`docker compose stop` and `systemctl stop` send) drains instead: the gateway
+logs `shutting down; waiting for in-flight pushes`, stops accepting new ones and
+waits up to `server.shutdown_timeout` (default 30s) for the rest to get their
+verdict; past that it logs `shutdown deadline reached; cutting off in-flight
+pushes` and blocks them. Give the stopper more time than that: `stop_grace_period:
+45s` in Compose (Docker's default 10s would kill the drain), or `TimeoutStopSec=45`
+in a systemd unit.
 
 Held pushes are keyed by quarantine path on disk, so they remain approvable
 across a restart. Released pushes still in the forward outbox are resumed by

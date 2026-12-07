@@ -83,6 +83,7 @@ awaiting review — losing it means those pushes can never be approved.
 server:
   trusted_proxies: []                  # CIDRs of reverse proxies you run
   client_ip_header: CF-Connecting-IP   # "" means X-Forwarded-For only
+  shutdown_timeout: 30s                # how long SIGTERM waits for in-flight pushes
 ```
 
 Behind a reverse proxy (cloudflared, nginx, Caddy, a load balancer) every
@@ -97,6 +98,18 @@ for deployment examples.
 |---|---|---|
 | `trusted_proxies` | *(empty)* | CIDRs of the proxies whose forwarding headers are believed. Empty trusts nothing: every request is attributed to its TCP peer. |
 | `client_ip_header` | `CF-Connecting-IP` | A header that carries exactly one client address, set by the trusted proxy. An empty string means `X-Forwarded-For` only. |
+| `shutdown_timeout` | `30s` | How long `gateway serve` waits, after SIGTERM or SIGINT, for pushes already in flight to get their verdict before it aborts their scans and drops their connections. Must not be negative; `0s` cuts them off at once. |
+
+**Shutdown.** On SIGTERM the gateway logs `shutting down; waiting for in-flight
+pushes`, stops accepting connections, and lets every push already being
+scanned finish and receive its real verdict. It exits after the last one, with
+a final audit anchor. If `shutdown_timeout` passes first it logs `shutdown
+deadline reached; cutting off in-flight pushes` (with the number cut off),
+aborts those scans and closes the connections; those pushes are blocked, not
+released, and the final `gateway stopped` line says `shutdown_deadline_reached=true`.
+Whatever stops the process must wait longer than `shutdown_timeout` plus
+about 15 seconds (the final anchor takes at most 10), or it will be killed
+mid-drain: set `stop_grace_period` in Compose, or `TimeoutStopSec` in systemd.
 
 **How the client address is chosen.**
 
@@ -654,6 +667,7 @@ pushes:
   (`free_attempts` and `max_tracked_ips` at least 1, `base_delay` positive,
   `max_delay` at least `base_delay`, `forget_after` at least `max_delay`,
   `global_failures_per_minute` not negative)
+- `server.shutdown_timeout` is not negative
 - `server.trusted_proxies` entries are valid CIDRs with no host bits set, not
   `/0`, not IPv4-mapped and not empty, and `server.client_ip_header` is a valid
   header name other than `X-Forwarded-For`

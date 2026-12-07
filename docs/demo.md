@@ -853,6 +853,11 @@ stack (or change the image tag). The volume survives, and the demo state is
 disposable anyway, so there is no migration step beyond what the gateway does
 itself ([Upgrading](operations.md#upgrading)).
 
+Stopping (`down`, `stop`, or the recreate in `up -d --build`) sends SIGTERM. The
+gateway logs `shutting down; waiting for in-flight pushes` and gives pushes
+already being scanned up to `server.shutdown_timeout` (30s) to finish; the
+compose file sets `stop_grace_period: 45s` so Docker does not kill it first.
+
 Tear down: `docker compose -f deploy/demo/compose.yaml down` stops it and keeps
 the volume. `docker compose -f deploy/demo/compose.yaml down -v` also deletes
 `gateway-demo-data`, which is the demo's volume only (the external network and

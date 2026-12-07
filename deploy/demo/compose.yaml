@@ -68,6 +68,12 @@ services:
 
     restart: unless-stopped
 
+    # On SIGTERM the gateway waits up to server.shutdown_timeout (default 30s)
+    # for pushes already in flight, then takes a final audit anchor (up to
+    # 10s). Docker's default 10s would SIGKILL it mid-drain, so allow the
+    # drain plus the anchor with room to spare.
+    stop_grace_period: 45s
+
     # The admin listener is bound to 127.0.0.1 INSIDE the container, so only
     # the container itself can reach it; this is that check.
     healthcheck:
