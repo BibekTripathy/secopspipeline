@@ -108,6 +108,9 @@ type Options struct {
 	// non-200 response). Zero leaves the attribute out and the script uses its
 	// default of 30 s. It exists so tests need not wait that long.
 	FeedClientRetry time.Duration
+	// Anchors is where GET /demo/audit reads the anchors the gateway has
+	// published: *audit.RecordingSink in serve. Nil means none.
+	Anchors AnchorSource
 }
 
 // Handler is the public demo site.
@@ -123,6 +126,17 @@ type Handler struct {
 	limiter *decisionLimiter
 	admit   *admission
 	labels  []ruleLabel // static rule descriptions for the live feed, built once
+
+	// The audit pages: a per-visitor limiter for the tamper POST, the global
+	// slots that bound the copies held in memory, the copy cap, and the cache
+	// of the last analysed log.
+	tamperLimiter *decisionLimiter
+	tamperSem     chan struct{}
+	tamperMax     int64
+	cache         auditCache
+	// onAnalyse, when set (tests only), runs while a GET holds its slot and
+	// its copy, just before the copy is analysed.
+	onAnalyse func()
 }
 
 // New builds the Handler. It fails on a missing or unusable option rather than
@@ -157,6 +171,15 @@ func New(o Options) (*Handler, error) {
 	if caps.FeedStreamsPerIP <= 0 {
 		caps.FeedStreamsPerIP = defaultFeedPerIP
 	}
+	if caps.TamperPerIPPerMinute <= 0 {
+		caps.TamperPerIPPerMinute = defaultTamperPerIP
+	}
+	if caps.TamperMaxLogBytes <= 0 {
+		caps.TamperMaxLogBytes = defaultTamperMaxLog
+	}
+	h.tamperLimiter = newDecisionLimiter(caps.TamperPerIPPerMinute)
+	h.tamperSem = make(chan struct{}, tamperSlots)
+	h.tamperMax = caps.TamperMaxLogBytes
 	h.labels = buildRuleLabels()
 	h.admit = newAdmission(caps.FeedMaxStreams, caps.FeedStreamsPerIP)
 	if h.o.FeedHeartbeat <= 0 {
@@ -178,6 +201,8 @@ func New(o Options) (*Handler, error) {
 	m.HandleFunc("POST /demo/holds/{id}/approve", h.decide(true))
 	m.HandleFunc("POST /demo/holds/{id}/reject", h.decide(false))
 	m.HandleFunc("GET /demo/upstream", h.upstream)
+	m.HandleFunc("GET /demo/audit", h.auditShow)
+	m.HandleFunc("POST /demo/audit/tamper", h.auditTamper)
 	if o.Feed != nil {
 		m.HandleFunc("GET /demo/events", h.events)
 	}
@@ -197,7 +222,8 @@ func originOf(raw string) (string, error) {
 }
 
 // Reset starts a new epoch: the CSRF key is replaced (forms issued before the
-// reset stop working) and every visitor's decision-rate state is forgotten.
+// reset stop working) and every visitor's decision-rate and tamper-rate state is forgotten, and the
+// audit page's cache is dropped.
 // serve registers it on the demo Watcher. If the new key cannot be generated
 // the old one stays and the error is logged.
 func (h *Handler) Reset() {
@@ -205,6 +231,8 @@ func (h *Handler) Reset() {
 		h.log.Error("demo reset: could not rotate the CSRF key; the previous key stays in use", "error", err)
 	}
 	h.limiter.reset()
+	h.tamperLimiter.reset()
+	h.cache.clear()
 }
 
 // ServeHTTP sets the security headers, then routes. The headers go on before

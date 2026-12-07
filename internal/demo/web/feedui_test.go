@@ -24,7 +24,7 @@ func TestLandingCSPIsExactAndOthersStayStrict(t *testing.T) {
 	if got := e.get("/").Header().Get("Content-Security-Policy"); got != wantLandingCSP {
 		t.Errorf("GET / CSP = %q\nwant %q", got, wantLandingCSP)
 	}
-	for _, p := range []string{"/demo/holds", "/demo/holds/p1", "/demo/upstream", "/static/demo.css", "/static/feed.js", "/nothing-here"} {
+	for _, p := range []string{"/demo/holds", "/demo/holds/p1", "/demo/upstream", "/demo/audit", "/static/demo.css", "/static/feed.js", "/nothing-here"} {
 		rr := e.get(p)
 		got := rr.Header().Get("Content-Security-Policy")
 		if got != wantDefaultCSP {
@@ -72,8 +72,9 @@ func TestFeedScriptServed(t *testing.T) {
 func TestTemplateHygiene(t *testing.T) {
 	e := newEnv(t, envOpts{})
 	e.addHold("p1", demoRepo, "refs/heads/try/a", store.HeldPending, awsFinding())
+	e.seedAudit(3)
 	onAttr := regexp.MustCompile(`(?i)\son[a-z]+\s*=`)
-	pages := map[string]int{"/": 1, "/demo/holds": 0, "/demo/holds/p1": 0, "/demo/upstream": 0, "/missing-page": 0}
+	pages := map[string]int{"/": 1, "/demo/holds": 0, "/demo/holds/p1": 0, "/demo/upstream": 0, "/demo/audit": 0, "/missing-page": 0}
 	for p, wantScripts := range pages {
 		rr := e.get(p)
 		body := rr.Body.String()

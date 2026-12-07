@@ -29,6 +29,9 @@ demo:
     max_upstream_refs: 200
     feed_max_streams: 100             # open live-feed streams in total
     feed_streams_per_ip: 3            # ... and per visitor
+    tamper_per_ip_per_minute: 10      # POST /demo/audit/tamper per visitor
+    tamper_max_log_bytes: 2097152     # 2 MiB: the largest audit log the tamper
+                                      # page copies into memory (64 KiB to 4 MiB)
 
 repos:
   demo/playground:

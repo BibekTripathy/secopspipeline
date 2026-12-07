@@ -93,7 +93,20 @@ type DemoCaps struct {
 	// FeedStreamsPerIP bounds open live-feed streams per visitor. It must not
 	// exceed FeedMaxStreams.
 	FeedStreamsPerIP int `yaml:"feed_streams_per_ip"`
+	// TamperPerIPPerMinute rate-limits POST /demo/audit/tamper per visitor.
+	TamperPerIPPerMinute int `yaml:"tamper_per_ip_per_minute"`
+	// TamperMaxLogBytes is the largest audit log the tamper page will copy
+	// into memory. A larger log gets a plain message instead of a page. Each
+	// request holds up to two copies, and four run at once.
+	TamperMaxLogBytes int64 `yaml:"tamper_max_log_bytes"`
 }
+
+// Bounds of DemoCaps.TamperMaxLogBytes: 64 KiB, and 4 MiB (the audit
+// reader's longest line).
+const (
+	minTamperLogBytes = 64 << 10
+	maxTamperLogBytes = 4 << 20
+)
 
 // maxDemoPushBytes is Cloudflare's request body limit.
 const maxDemoPushBytes = 100 << 20
@@ -396,6 +409,8 @@ func Default() *Config {
 				MaxUpstreamRefs:         200,
 				FeedMaxStreams:          100,
 				FeedStreamsPerIP:        3,
+				TamperPerIPPerMinute:    10,
+				TamperMaxLogBytes:       2 << 20,
 			},
 		},
 	}
@@ -553,7 +568,7 @@ func (c *Config) validateDemo(names []string) error {
 	k := d.Caps
 	if k.MaxPushBytes <= 0 || k.PushesPerIPPerMinute <= 0 || k.PushBurst <= 0 ||
 		k.DecisionsPerIPPerMinute <= 0 || k.MaxHeldPushes <= 0 || k.MaxUpstreamRefs <= 0 ||
-		k.FeedMaxStreams <= 0 || k.FeedStreamsPerIP <= 0 {
+		k.FeedMaxStreams <= 0 || k.FeedStreamsPerIP <= 0 || k.TamperPerIPPerMinute <= 0 || k.TamperMaxLogBytes <= 0 {
 		return fmt.Errorf("demo: every demo.caps value must be greater than zero")
 	}
 	if k.MaxPushBytes > maxDemoPushBytes {
@@ -561,6 +576,9 @@ func (c *Config) validateDemo(names []string) error {
 	}
 	if k.FeedStreamsPerIP > k.FeedMaxStreams {
 		return fmt.Errorf("demo: demo.caps.feed_streams_per_ip %d exceeds demo.caps.feed_max_streams %d", k.FeedStreamsPerIP, k.FeedMaxStreams)
+	}
+	if k.TamperMaxLogBytes < minTamperLogBytes || k.TamperMaxLogBytes > maxTamperLogBytes {
+		return fmt.Errorf("demo: demo.caps.tamper_max_log_bytes %d must be between %d and %d", k.TamperMaxLogBytes, minTamperLogBytes, maxTamperLogBytes)
 	}
 	v := c.Scan.Verify
 	for _, p := range []struct {

@@ -248,6 +248,10 @@ func runServe(args []string) error {
 		Metrics:             reg,
 		Demo:                dr.GitAccess(cfg.Scan.MaxPushBytes),
 	}
+	// The anchors the Anchorer publishes go through this sink: it only forwards
+	// to the log, and remembers what it published so the public audit page can
+	// show exactly those anchors.
+	anchors := audit.NewRecordingSink(audit.LogSink{Logger: log})
 	if dr != nil {
 		// Visitor limiter keys are salted hashes: forget them with the salt.
 		dr.Watcher.OnReset(func(string) { gitSrv.ResetDemoLimits() })
@@ -255,7 +259,7 @@ func runServe(args []string) error {
 		// admin listener is untouched.
 		if err := dr.mountPublic(gitSrv, &gateway.Reviewer{
 			Config: cfg, DB: db, Audit: auditLog, Outbox: g.Outbox(), Gate: dr.Gate(),
-		}); err != nil {
+		}, anchors); err != nil {
 			return err
 		}
 	}
@@ -322,7 +326,7 @@ func runServe(args []string) error {
 	var anchorer *audit.Anchorer
 	anchorDone := make(chan struct{})
 	if cfg.Audit.AnchorInterval > 0 {
-		anchorer = audit.NewAnchorer(auditLog, audit.LogSink{Logger: log}, log)
+		anchorer = audit.NewAnchorer(auditLog, anchors, log)
 		go func() {
 			defer close(anchorDone)
 			anchorer.Run(ctx, cfg.Audit.AnchorInterval)

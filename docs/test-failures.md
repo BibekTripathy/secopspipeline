@@ -784,3 +784,48 @@ was changed.
 - Fix: the test computes the byte offsets of entries 3 and 4 from the fixture's
   own line lengths. The assertions (untouched lines are byte-identical, the
   unterminated final line stays unterminated) are unchanged.
+
+## TestAuditPageShowsALinkedChainAndNothingElse (internal/demo/web/audit_test.go), first run
+
+- Error: `audit_test.go:295: an intact page shows a full 64-hex hash`.
+- Suspected cause: the test was wrong, not the page. The page's hidden CSRF field
+  is a 64-hex HMAC by design, and the check scanned the whole body.
+- Fix: the check strips the `name="csrf" value="..."` field first. It still fails
+  on any other full hash in an intact page (banner, blocks, anchor line).
+
+## TestAuditPageWithFewEntriesAndWithNone (internal/demo/web/audit_test.go), first run
+
+- Error: `no csrf field in the audit page` (loadAuditForm, on the "audit log is
+  empty" page).
+- Suspected cause: test setup, not the page. With no entries the page rightly has
+  no form, so it has no CSRF field to load. The test wants a valid CSRF pair to
+  prove that a POST against a missing log is a 400 rather than an error.
+- Fix: a `formFrom` helper builds the pair from the cookie the page sets and the
+  handler's own key (`csrf.mac`), as the form would have carried it. The empty
+  page still must have no form (asserted in the same test).
+
+## TestAuditTamperEditModeBreaksTheEditedBlock/timestamp/* (internal/demo/web/audit_test.go), first run
+
+- Error: `block 11 does not show the new time in UTC`; the page showed
+  `2031-05-06 05:08:09 UTC`, the test expected `2031-05-05 05:08:09 UTC`.
+- Suspected cause: the test's arithmetic was wrong. 2031-05-06T07:08:09+02:00 is
+  2031-05-06T05:08:09Z (two hours back stays on the same day).
+- Fix: the expected value is 2031-05-06T05:08:09Z. The assertion (the edited block
+  shows the new time converted to UTC) is unchanged.
+
+## TestAuditEveryResponseGoesThroughTheCredentialGuard (internal/demo/web/audit_test.go), first run
+
+- Error: `GET /demo/audit = 500` (the withheld page) while loading the form.
+- Suspected cause: test ordering, and the guard working as intended. The probe
+  scanner was installed before the form was loaded, and the probe matches the
+  footer of every page, so loading the form was withheld too.
+- Fix: the form is loaded before the probe is installed; the probe is then used
+  for every response kind. All seven kinds must still be withheld, and are.
+
+## TestDemoModeServesTheAuditPageWithThePublishedAnchors (cmd/gateway/demo_public_test.go), first run
+
+- Error: the page said "Chain verifies: 4 entries", the test expected 3.
+- Suspected cause: the test was wrong. Preparing the demo runtime already writes
+  the chain's entry 1, so the test's three entries made four.
+- Fix: the test expects 4 entries and an anchor at entry 4, and the entry times
+  are now, so none is before entry 1.

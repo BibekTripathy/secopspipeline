@@ -40,7 +40,8 @@ func TestDemoValidConfigLoadsWithDefaults(t *testing.T) {
 	}
 	want := DemoCaps{MaxPushBytes: 5 << 20, PushesPerIPPerMinute: 6, PushBurst: 3,
 		DecisionsPerIPPerMinute: 10, MaxHeldPushes: 50, MaxUpstreamRefs: 200,
-		FeedMaxStreams: 100, FeedStreamsPerIP: 3}
+		FeedMaxStreams: 100, FeedStreamsPerIP: 3,
+		TamperPerIPPerMinute: 10, TamperMaxLogBytes: 2097152}
 	if d.Caps != want {
 		t.Errorf("caps = %+v, want %+v", d.Caps, want)
 	}
@@ -118,6 +119,13 @@ func TestDemoRefusals(t *testing.T) {
 			c.Demo.Caps.FeedMaxStreams = 2
 			c.Demo.Caps.FeedStreamsPerIP = 3
 		}, "feed_streams_per_ip 3 exceeds demo.caps.feed_max_streams 2"},
+		{"cap zero tamper rate", func(c *Config, _ string) { c.Demo.Caps.TamperPerIPPerMinute = 0 }, "every demo.caps value must be greater than zero"},
+		{"cap negative tamper rate", func(c *Config, _ string) { c.Demo.Caps.TamperPerIPPerMinute = -3 }, "caps"},
+		{"cap zero tamper bytes", func(c *Config, _ string) { c.Demo.Caps.TamperMaxLogBytes = 0 }, "every demo.caps value must be greater than zero"},
+		{"tamper bytes below 64KiB", func(c *Config, _ string) { c.Demo.Caps.TamperMaxLogBytes = 65535 },
+			"demo: demo.caps.tamper_max_log_bytes 65535 must be between 65536 and 4194304"},
+		{"tamper bytes above 4MiB", func(c *Config, _ string) { c.Demo.Caps.TamperMaxLogBytes = 4194305 },
+			"demo: demo.caps.tamper_max_log_bytes 4194305 must be between 65536 and 4194304"},
 		{"cap over 100MiB", func(c *Config, _ string) { c.Demo.Caps.MaxPushBytes = 100<<20 + 1 }, "100 MiB"},
 	}
 	for _, tt := range tests {
@@ -147,8 +155,10 @@ func TestDemoAccepts(t *testing.T) {
 			c.Demo.Caps.FeedMaxStreams = 4
 			c.Demo.Caps.FeedStreamsPerIP = 4
 		},
-		"trailing slash": func(c *Config) { c.Demo.PublicURL = "https://demo.example.com:8443/" },
-		"file url":       func(c *Config) { c.Repos["d"] = Repo{URL: "file://" + c.Repos["d"].URL, Demo: true} },
+		"tamper bytes at the lower bound": func(c *Config) { c.Demo.Caps.TamperMaxLogBytes = 65536 },
+		"tamper bytes at the upper bound": func(c *Config) { c.Demo.Caps.TamperMaxLogBytes = 4194304 },
+		"trailing slash":                  func(c *Config) { c.Demo.PublicURL = "https://demo.example.com:8443/" },
+		"file url":                        func(c *Config) { c.Repos["d"] = Repo{URL: "file://" + c.Repos["d"].URL, Demo: true} },
 	} {
 		c, _ := demoCfg(t)
 		mod(c)
@@ -226,5 +236,31 @@ func TestDemoFeedCapsExplicitValuesLoad(t *testing.T) {
 	}
 	if c.Demo.Caps.MaxHeldPushes != 50 {
 		t.Errorf("other caps lost their defaults: %+v", c.Demo.Caps)
+	}
+}
+
+func TestDemoTamperCapsExplicitValuesLoad(t *testing.T) {
+	dir := t.TempDir()
+	y := "data_dir: " + filepath.Join(dir, "data") + "\nadmin_listen: \"\"\n" +
+		"demo:\n  enabled: true\n  public_url: https://demo.example.com\n  caps:\n    tamper_per_ip_per_minute: 4\n    tamper_max_log_bytes: 131072\n" +
+		"repos:\n  d:\n    url: " + filepath.Join(dir, "data", "demo", "d.git") + "\n    demo: true\n"
+	p := filepath.Join(dir, "g.yaml")
+	if err := os.WriteFile(p, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Demo.Caps.TamperPerIPPerMinute != 4 || c.Demo.Caps.TamperMaxLogBytes != 131072 {
+		t.Errorf("tamper caps = %d/%d, want 4/131072", c.Demo.Caps.TamperPerIPPerMinute, c.Demo.Caps.TamperMaxLogBytes)
+	}
+	// A value out of range is refused at load time with the documented error.
+	bad := strings.Replace(y, "131072", "1000", 1)
+	if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "demo.caps.tamper_max_log_bytes 1000 must be between 65536 and 4194304") {
+		t.Errorf("Load with 1000 = %v", err)
 	}
 }

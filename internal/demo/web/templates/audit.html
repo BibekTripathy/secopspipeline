@@ -1,0 +1,64 @@
+{{template "head" .}}
+<h1>Audit log</h1>
+<p class="muted">Every decision the gateway makes is one entry in a hash chain: each entry stores the hash of the entry before it, so changing an old entry breaks the chain from that point on. This page shows the latest entries of the real log, and lets you try to tamper with a copy.</p>
+{{if .Over}}
+<p class="chain-note">{{.Over}}</p>
+{{else if .Empty}}
+<p class="chain-note">The audit log is empty: nothing has been recorded since the last demo reset.</p>
+{{else}}
+{{if .Result}}
+<h2>Your tampered copy</h2>
+<p class="result" role="alert">{{.Result}}</p>
+<p class="muted">The real audit log was not touched: this is a copy made in memory for your request.</p>
+{{else}}
+<p class="chain-status {{if .Banner.Bad}}chain-bad{{else}}chain-ok{{end}}" role="status">{{.Banner.Text}}</p>
+{{range .Anchors}}<p class="anchor-line{{if .Bad}} chain-bad{{end}}">{{.Text}}</p>
+{{end}}
+{{end}}
+<ol class="chain" aria-label="Latest audit entries, oldest first">
+{{range .Blocks}}
+<li class="block{{if .Broken}} link-broken{{end}}{{if .Uncaught}} link-uncaught{{end}}{{if .Anchored}} anchored{{end}}" id="entry-{{.Seq}}">
+<p class="block-head"><span class="seq">Entry {{.Seq}}</span> <span class="verdict">{{.Verdict}}</span>{{if .Anchored}} <span class="tag">anchored</span>{{end}}</p>
+<dl class="hashes">
+<dt>prev hash</dt><dd class="mono">{{.Prev}}</dd>
+<dt>hash</dt><dd class="mono">{{.Hash}}</dd>
+</dl>
+<p class="block-time">{{if .TimeISO}}<time datetime="{{.TimeISO}}">{{.TimeText}}</time>{{else}}{{.TimeText}}{{end}}</p>
+{{if .Broken}}<p class="block-note"><strong>broken</strong>: {{.Note}}</p>{{end}}
+{{if .Uncaught}}<p class="block-note"><strong>not covered by an anchor</strong>: {{.Note}}</p>{{end}}
+</li>
+{{end}}
+</ol>
+<h2>Try to tamper with it</h2>
+<p>This edits a copy made in memory for your request; the real log is never written.</p>
+<form method="post" action="/demo/audit/tamper" class="card tamper">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<div class="field">
+<label for="tamper-seq">Entry</label>
+<select id="tamper-seq" name="seq">
+{{range .Seqs}}<option value="{{.}}">{{.}}</option>
+{{end}}
+</select>
+</div>
+<div class="field">
+<label for="tamper-field">Field to change</label>
+<select id="tamper-field" name="field">
+<option value="verdict">verdict</option>
+<option value="repo">repo</option>
+<option value="timestamp">timestamp</option>
+</select>
+</div>
+<div class="field">
+<label for="tamper-value">New value</label>
+<input id="tamper-value" name="new_value" type="text" maxlength="64" required autocomplete="off">
+<p class="muted hint">A verdict is lower-case letters, digits and hyphens; a repo is a name like <span class="mono">acme/app</span>; a timestamp looks like <span class="mono">2026-01-02T03:04:05Z</span>.</p>
+</div>
+<fieldset>
+<legend>How careful is the attacker?</legend>
+<div class="radio"><input type="radio" id="tamper-mode-edit" name="mode" value="edit" checked><label for="tamper-mode-edit">Edit one entry</label></div>
+<div class="radio"><input type="radio" id="tamper-mode-recompute" name="mode" value="recompute"><label for="tamper-mode-recompute">Smarter attacker: also recompute every later hash</label></div>
+</fieldset>
+<button type="submit">Tamper with the copy</button>
+</form>
+{{end}}
+{{template "foot" .}}

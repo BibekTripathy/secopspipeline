@@ -82,6 +82,12 @@ type envOpts struct {
 	heartbeat time.Duration
 	// clientRetry is Options.FeedClientRetry.
 	clientRetry time.Duration
+	// anchors is Options.Anchors; anchorInterval is Config.Audit.AnchorInterval.
+	anchors        AnchorSource
+	anchorInterval time.Duration
+	// tamperPerIP and tamperMax are the audit page caps (0 = the defaults).
+	tamperPerIP int
+	tamperMax   int64
 }
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -143,12 +149,15 @@ func newEnv(t *testing.T, o envOpts) *env {
 		o.decisions = 100
 	}
 	cfg := &config.Config{
+		DataDir:  dir, // so Config.AuditLogPath() is auditPath
+		Audit:    config.AuditConfig{AnchorInterval: o.anchorInterval},
 		Repos:    repos,
 		Upstream: config.UpstreamConfig{ForwardTimeout: time.Minute, ForwardMaxAttempts: 5},
 		Demo: config.DemoConfig{
 			Enabled: true, PublicURL: publicURL, ResetInterval: 6 * time.Hour,
 			Caps: config.DemoCaps{DecisionsPerIPPerMinute: o.decisions, MaxUpstreamRefs: o.maxRefs,
-				FeedMaxStreams: o.feedMax, FeedStreamsPerIP: o.feedPerIP},
+				FeedMaxStreams: o.feedMax, FeedStreamsPerIP: o.feedPerIP,
+				TamperPerIPPerMinute: o.tamperPerIP, TamperMaxLogBytes: o.tamperMax},
 		},
 	}
 	logs := &syncBuf{}
@@ -192,6 +201,7 @@ func newEnv(t *testing.T, o envOpts) *env {
 		Feed:            fd,
 		FeedHeartbeat:   o.heartbeat,
 		FeedClientRetry: o.clientRetry,
+		Anchors:         o.anchors,
 	})
 	if err != nil {
 		t.Fatal(err)

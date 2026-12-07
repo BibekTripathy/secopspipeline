@@ -124,3 +124,79 @@ footer { max-width: 880px; margin: 32px auto; padding: 0 16px; color: var(--mute
 @media (prefers-reduced-motion: reduce) {
   .feed-new { animation: none; transition: none; }
 }
+
+/* Audit log page: the chain as linked blocks. Every state is also in the
+   block's text ("broken", "anchored", "not covered by an anchor"); colour is
+   only a second cue. */
+.chain-status, .anchor-line, .chain-note, .result {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-left-width: 4px;
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+.chain-ok { border-left-color: var(--ok); color: var(--ok); font-weight: 600; }
+.chain-bad { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+.anchor-line:not(.chain-bad) { color: var(--fg); font-weight: 400; }
+.result { border-left-color: var(--accent); font-weight: 600; }
+.chain { list-style: none; margin: 16px 0; padding: 0; }
+.block {
+  position: relative;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 14px;
+  margin: 0 0 30px;
+  overflow-wrap: anywhere;
+}
+.block:last-child { margin-bottom: 0; }
+/* The arrow from the block above: this block's prev hash is that block's hash. */
+.block + .block::before {
+  content: "\2193  prev hash = the hash above";
+  position: absolute;
+  top: -25px;
+  left: 14px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--muted);
+}
+.block-head { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.block-head .seq { font-weight: 700; }
+.block-head .tag {
+  font-size: 12px;
+  border: 1px solid var(--ok);
+  color: var(--ok);
+  border-radius: 4px;
+  padding: 0 6px;
+}
+.hashes { display: grid; grid-template-columns: max-content 1fr; gap: 0 12px; margin: 6px 0; }
+.hashes dt { color: var(--muted); font-size: 13px; }
+.hashes dd { margin: 0; }
+.block-time { margin: 0; color: var(--muted); font-size: 13px; }
+.block-note { margin: 6px 0 0; }
+.link-broken { border: 2px solid var(--bad); }
+.link-broken .block-note { color: var(--bad); }
+.link-uncaught { border: 2px solid var(--warn); }
+.link-uncaught .block-note { color: var(--warn); }
+.anchored { border-color: var(--ok); }
+.link-broken.anchored { border-color: var(--bad); }
+
+.tamper .field, .tamper fieldset { margin: 0 0 12px; }
+.tamper select, .tamper input[type="text"] {
+  display: block; width: 100%; max-width: 420px; padding: 8px; font: inherit;
+  background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
+}
+.tamper fieldset { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; }
+.tamper legend { font-weight: 600; padding: 0 4px; }
+.tamper .radio { display: flex; gap: 8px; align-items: baseline; }
+.tamper .radio label { display: inline; font-weight: 400; margin: 0; }
+.hint { font-size: 13px; margin: 4px 0 0; }
+select:focus-visible, input:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .block + .block::before { font-size: 11px; }
+}

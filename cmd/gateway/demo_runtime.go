@@ -242,8 +242,9 @@ func (r *demoRuntime) GitAccess(scanMaxPushBytes int64) *githttp.DemoAccess {
 // before the watcher starts. rev decides holds: the same Reviewer, over the
 // same audit log and outbox, as the dashboard and `gateway review`. It does
 // nothing in normal mode (r nil), where Public stays nil and every non-git path
-// on the public listener is a 404.
-func (r *demoRuntime) mountPublic(srv *githttp.Server, rev web.Decider) error {
+// on the public listener is a 404. anchors is what the audit page reads the
+// published anchors from (serve's recording sink; nil shows none).
+func (r *demoRuntime) mountPublic(srv *githttp.Server, rev web.Decider, anchors web.AnchorSource) error {
 	if r == nil {
 		return nil
 	}
@@ -265,6 +266,7 @@ func (r *demoRuntime) mountPublic(srv *githttp.Server, rev web.Decider) error {
 		Log:           r.log,
 		Now:           r.now,
 		Feed:          fd,
+		Anchors:       anchors,
 	})
 	if err != nil {
 		return err

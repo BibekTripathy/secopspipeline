@@ -53,6 +53,9 @@ func TestShippedDemoConfigPassesRails(t *testing.T) {
 	if cfg.Scan.MaxPushBytes != cfg.Demo.Caps.MaxPushBytes {
 		t.Errorf("scan.max_push_bytes %d != demo.caps.max_push_bytes %d", cfg.Scan.MaxPushBytes, cfg.Demo.Caps.MaxPushBytes)
 	}
+	if k := cfg.Demo.Caps; k.TamperPerIPPerMinute != 10 || k.TamperMaxLogBytes != 2<<20 {
+		t.Errorf("shipped tamper caps = %d/%d, want 10/%d", k.TamperPerIPPerMinute, k.TamperMaxLogBytes, 2<<20)
+	}
 	if cfg.HoldExpiry > cfg.Demo.ResetInterval {
 		t.Errorf("hold_expiry %v exceeds reset_interval %v", cfg.HoldExpiry, cfg.Demo.ResetInterval)
 	}
