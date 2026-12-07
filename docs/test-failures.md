@@ -762,3 +762,25 @@ was changed.
   send Last-Event-ID, so the list is cleared when it opens, before the server's
   replay arrives. The new test also fails if that clearing is removed (6 items
   instead of 3). No assertion was weakened.
+
+## TestReadSnapshotConcurrentAppends (internal/audit/inmemory_test.go), first run
+
+- Error: the test did not finish (go test hit the 120s tool timeout; run alone it
+  was killed at 40s).
+- Suspected cause: fixture sizing, not the implementation. The background writer
+  appended 8 KB entries without bound while the reader copied and re-verified a
+  log that grew every iteration, so the work grew quadratically.
+- Fix: the writer appends a bounded 400 small (1 KB) entries and the reader makes
+  100 copies. The assertion (every copy verifies, never a torn final line) is
+  unchanged.
+
+## TestRewritePreservesOddLines (internal/audit/inmemory_test.go), first run
+
+- Error: `inmemory_test.go:390: lines after edit not preserved`.
+- Suspected cause: the test was wrong, not Rewrite. It located "entry 3" in the
+  fixture with bytes.Index on the first 20 bytes of its line, but every entry
+  starts with the same `{"time":"2026-01-0` prefix, so Index returned the offset
+  of entry 1 and the expected suffix was wrong.
+- Fix: the test computes the byte offsets of entries 3 and 4 from the fixture's
+  own line lengths. The assertions (untouched lines are byte-identical, the
+  unterminated final line stays unterminated) are unchanged.

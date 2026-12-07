@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -383,19 +384,95 @@ const maxLine = 4 * 1024 * 1024
 func verifyLine(line []byte, seq int, prev string) (Entry, error) {
 	var e Entry
 	if err := json.Unmarshal(line, &e); err != nil {
-		return Entry{}, fmt.Errorf("entry %d: %w", seq, err)
+		return Entry{}, &ChainError{Seq: seq, Kind: ChainParse, Err: err}
 	}
 	if e.PrevHash != prev {
-		return Entry{}, fmt.Errorf("entry %d (%s): chain broken, prev_hash=%s want %s", seq, e.PushID, e.PrevHash, prev)
+		return Entry{}, &ChainError{Seq: seq, PushID: e.PushID, Kind: ChainPrevHash, Stored: e.PrevHash, Recomputed: prev}
 	}
 	want := e.Hash
 	e.Hash = ""
 	if got := hashEntry(e); got != want {
-		return Entry{}, fmt.Errorf("entry %d (%s): content hash mismatch", seq, e.PushID)
+		return Entry{}, &ChainError{Seq: seq, PushID: e.PushID, Kind: ChainContentHash, Stored: want, Recomputed: got}
 	}
 	e.Hash = want
 	return e, nil
 }
+
+// ChainErrorKind says which check an entry failed.
+type ChainErrorKind int
+
+const (
+	// ChainParse: the line is not a valid entry.
+	ChainParse ChainErrorKind = iota + 1
+	// ChainPrevHash: the entry's prev_hash is not the previous entry's hash.
+	ChainPrevHash
+	// ChainContentHash: the entry's contents do not match its stored hash.
+	ChainContentHash
+)
+
+// ChainError is the structured form of a chain failure. Error returns the
+// same text the verifier has always produced.
+type ChainError struct {
+	Seq int
+	// PushID appears only in Error(); callers that show errors publicly must
+	// not print it.
+	PushID string
+	Kind   ChainErrorKind
+	// Stored is the entry's prev_hash (ChainPrevHash) or stored hash
+	// (ChainContentHash).
+	Stored string
+	// Recomputed is the previous entry's verified hash, i.e. what prev_hash
+	// must be (ChainPrevHash), or the SHA-256 of the entry's contents
+	// (ChainContentHash).
+	Recomputed string
+	// Err is the JSON error (ChainParse only).
+	Err error
+}
+
+func (c *ChainError) Error() string {
+	switch c.Kind {
+	case ChainParse:
+		return fmt.Sprintf("entry %d: %v", c.Seq, c.Err)
+	case ChainPrevHash:
+		return fmt.Sprintf("entry %d (%s): chain broken, prev_hash=%s want %s", c.Seq, c.PushID, c.Stored, c.Recomputed)
+	default:
+		return fmt.Sprintf("entry %d (%s): content hash mismatch", c.Seq, c.PushID)
+	}
+}
+
+// Unwrap returns the JSON error of a ChainParse failure.
+func (c *ChainError) Unwrap() error { return c.Err }
+
+// ErrTooLarge is returned (wrapped) by ReadSnapshot when the log exceeds max.
+var ErrTooLarge = errors.New("audit log too large")
+
+// ReadSnapshot returns a private copy of the log's bytes [0, Snap.Size) as of
+// a locked snapshot. The copy is the caller's to read and modify; the log is
+// never written, and no torn-tail repair runs. A log larger than max returns
+// an error wrapping ErrTooLarge without reading it.
+func ReadSnapshot(filename string, max int64) ([]byte, Snap, error) {
+	f, snap, err := openSnapshot(filename)
+	if err != nil {
+		return nil, Snap{}, err
+	}
+	defer f.Close()
+	if snap.Size > max {
+		return nil, snap, fmt.Errorf("%w: %d bytes, max %d", ErrTooLarge, snap.Size, max)
+	}
+	b := make([]byte, snap.Size)
+	if _, err := io.ReadFull(io.NewSectionReader(f, 0, snap.Size), b); err != nil {
+		return nil, snap, fmt.Errorf("read audit log: %w", err)
+	}
+	return b, snap, nil
+}
+
+// WalkBytes is Walk over an in-memory copy of a log: the same walkReader.
+func WalkBytes(b []byte, visit func(seq int, e Entry)) (int, error) {
+	return walkReader(bytes.NewReader(b), visit)
+}
+
+// VerifyBytes is Verify over an in-memory copy of a log.
+func VerifyBytes(b []byte) (int, error) { return WalkBytes(b, nil) }
 
 func hashEntry(e Entry) string {
 	b, err := json.Marshal(e)

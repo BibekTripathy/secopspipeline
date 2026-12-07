@@ -255,13 +255,22 @@ type AnchorReport struct {
 // is returned as an error (with the count of valid entries); anchor mismatches
 // are collected in the report so all of them are shown.
 func VerifyAnchors(filename string, anchors []Anchor) (AnchorReport, error) {
+	return verifyAnchors(func(visit func(int, Entry)) (int, error) { return walk(filename, visit) }, anchors)
+}
+
+// VerifyAnchorsBytes is VerifyAnchors over an in-memory copy of a log.
+func VerifyAnchorsBytes(b []byte, anchors []Anchor) (AnchorReport, error) {
+	return verifyAnchors(func(visit func(int, Entry)) (int, error) { return WalkBytes(b, visit) }, anchors)
+}
+
+func verifyAnchors(walkFn func(func(int, Entry)) (int, error), anchors []Anchor) (AnchorReport, error) {
 	var rep AnchorReport
 	want := make(map[int][]Anchor, len(anchors))
 	for _, a := range anchors {
 		want[a.Seq] = append(want[a.Seq], a)
 	}
 	got := make(map[int]string, len(want))
-	n, err := walk(filename, func(seq int, e Entry) {
+	n, err := walkFn(func(seq int, e Entry) {
 		if _, ok := want[seq]; ok {
 			got[seq] = e.Hash
 		}
