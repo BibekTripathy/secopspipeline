@@ -279,4 +279,4 @@ dashboard's login sessions live in memory, so a gateway restart ends them.
 
 ## License
 
-Apache 2.0 — see [LICENSE](LICENSE).
+GNU General Public License v3.0 — see [LICENSE](LICENSE).
