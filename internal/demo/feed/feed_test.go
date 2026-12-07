@@ -760,8 +760,19 @@ func TestTamperingStopsTheFeedUntilReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	i := strings.Index(string(b), `"verdict":"block"`)
-	b[i+len(`"verdict":"`)] = 'B'
-	if err := os.WriteFile(e.audit, b, 0o600); err != nil {
+	off := i + len(`"verdict":"`)
+	b[off] = 'B'
+	// Write only the flipped byte, in place. os.WriteFile truncates first, and
+	// a poll in that gap would see the log shrink and read it as a reset.
+	tf, err := os.OpenFile(e.audit, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tf.WriteAt(b[off:off+1], int64(off)); err != nil {
+		tf.Close()
+		t.Fatal(err)
+	}
+	if err := tf.Close(); err != nil {
 		t.Fatal(err)
 	}
 	// An honest append would now chain from a tampered tail; add a line the

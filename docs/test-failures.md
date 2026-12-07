@@ -829,3 +829,18 @@ was changed.
   the chain's entry 1, so the test's three entries made four.
 - Fix: the test expects 4 entries and an anchor at entry 4, and the entry times
   are now, so none is before entry 1.
+
+## TestTamperingStopsTheFeedUntilReset (internal/demo/feed/feed_test.go), one run of `go test -race -count=1 ./...`
+
+- Error: `feed_test.go:773: timed out waiting for error log` (the 3 s wait for the
+  "failed verification" record), in the full run only, while the e2e package ran
+  in parallel under -race.
+- Suspected cause: a test bug, not a defect in the feed. The test flipped the
+  byte with os.WriteFile, which truncates the file first. A poll that landed in
+  that gap saw the log shrink (audit.ErrLogShrank), so the feed treated it as a
+  reset ("audit log restarted; waiting for demo reset") and never logged
+  "failed verification". Confirmed by widening the gap: truncate, sleep 30 ms,
+  write gives the same timeout.
+- Fix: the test now writes the flipped byte in place (os.OpenFile without
+  O_TRUNC, then WriteAt), so the file never shrinks and only the hash chain can
+  notice. No assertion or timeout was changed.
