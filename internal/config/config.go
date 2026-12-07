@@ -87,6 +87,12 @@ type DemoCaps struct {
 	MaxHeldPushes int `yaml:"max_held_pushes"`
 	// MaxUpstreamRefs bounds refs in a demo upstream repo.
 	MaxUpstreamRefs int `yaml:"max_upstream_refs"`
+	// FeedMaxStreams bounds open live-feed (server-sent events) streams at
+	// once, across all visitors.
+	FeedMaxStreams int `yaml:"feed_max_streams"`
+	// FeedStreamsPerIP bounds open live-feed streams per visitor. It must not
+	// exceed FeedMaxStreams.
+	FeedStreamsPerIP int `yaml:"feed_streams_per_ip"`
 }
 
 // maxDemoPushBytes is Cloudflare's request body limit.
@@ -388,6 +394,8 @@ func Default() *Config {
 				DecisionsPerIPPerMinute: 10,
 				MaxHeldPushes:           50,
 				MaxUpstreamRefs:         200,
+				FeedMaxStreams:          100,
+				FeedStreamsPerIP:        3,
 			},
 		},
 	}
@@ -544,11 +552,15 @@ func (c *Config) validateDemo(names []string) error {
 	}
 	k := d.Caps
 	if k.MaxPushBytes <= 0 || k.PushesPerIPPerMinute <= 0 || k.PushBurst <= 0 ||
-		k.DecisionsPerIPPerMinute <= 0 || k.MaxHeldPushes <= 0 || k.MaxUpstreamRefs <= 0 {
+		k.DecisionsPerIPPerMinute <= 0 || k.MaxHeldPushes <= 0 || k.MaxUpstreamRefs <= 0 ||
+		k.FeedMaxStreams <= 0 || k.FeedStreamsPerIP <= 0 {
 		return fmt.Errorf("demo: every demo.caps value must be greater than zero")
 	}
 	if k.MaxPushBytes > maxDemoPushBytes {
 		return fmt.Errorf("demo: demo.caps.max_push_bytes %d exceeds 100 MiB, Cloudflare's request body limit", k.MaxPushBytes)
+	}
+	if k.FeedStreamsPerIP > k.FeedMaxStreams {
+		return fmt.Errorf("demo: demo.caps.feed_streams_per_ip %d exceeds demo.caps.feed_max_streams %d", k.FeedStreamsPerIP, k.FeedMaxStreams)
 	}
 	v := c.Scan.Verify
 	for _, p := range []struct {

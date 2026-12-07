@@ -340,6 +340,7 @@ func runServe(args []string) error {
 	// The salt rotation, visitor limiter reset and dashboard reset were all
 	// registered on dr.Watcher above, before the watcher starts.
 	if dr != nil {
+		go dr.RunFeed(ctx)
 		go dr.Watcher.Run(ctx, epochPollEvery)
 		go dr.RunTimer(ctx)
 	}
@@ -365,6 +366,9 @@ func runServe(args []string) error {
 		log.Info("shutting down; waiting for in-flight pushes")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		// Event streams never end on their own, so close them first or
+		// Shutdown waits for them until its deadline.
+		dr.CloseFeed()
 		if adminSrv != nil {
 			adminSrv.Shutdown(shutdownCtx)
 		}

@@ -39,7 +39,8 @@ func TestDemoValidConfigLoadsWithDefaults(t *testing.T) {
 		t.Errorf("reset defaults = %v %v", d.ResetInterval, d.ResetWait)
 	}
 	want := DemoCaps{MaxPushBytes: 5 << 20, PushesPerIPPerMinute: 6, PushBurst: 3,
-		DecisionsPerIPPerMinute: 10, MaxHeldPushes: 50, MaxUpstreamRefs: 200}
+		DecisionsPerIPPerMinute: 10, MaxHeldPushes: 50, MaxUpstreamRefs: 200,
+		FeedMaxStreams: 100, FeedStreamsPerIP: 3}
 	if d.Caps != want {
 		t.Errorf("caps = %+v, want %+v", d.Caps, want)
 	}
@@ -111,6 +112,12 @@ func TestDemoRefusals(t *testing.T) {
 		{"cap zero decisions", func(c *Config, _ string) { c.Demo.Caps.DecisionsPerIPPerMinute = 0 }, "caps"},
 		{"cap zero held", func(c *Config, _ string) { c.Demo.Caps.MaxHeldPushes = 0 }, "caps"},
 		{"cap zero refs", func(c *Config, _ string) { c.Demo.Caps.MaxUpstreamRefs = -1 }, "caps"},
+		{"cap zero feed streams", func(c *Config, _ string) { c.Demo.Caps.FeedMaxStreams = 0 }, "caps"},
+		{"cap negative feed per ip", func(c *Config, _ string) { c.Demo.Caps.FeedStreamsPerIP = -1 }, "caps"},
+		{"feed per ip over max", func(c *Config, _ string) {
+			c.Demo.Caps.FeedMaxStreams = 2
+			c.Demo.Caps.FeedStreamsPerIP = 3
+		}, "feed_streams_per_ip 3 exceeds demo.caps.feed_max_streams 2"},
 		{"cap over 100MiB", func(c *Config, _ string) { c.Demo.Caps.MaxPushBytes = 100<<20 + 1 }, "100 MiB"},
 	}
 	for _, tt := range tests {
@@ -133,9 +140,13 @@ func TestDemoRefusals(t *testing.T) {
 
 func TestDemoAccepts(t *testing.T) {
 	for name, mod := range map[string]func(c *Config){
-		"valid":          func(c *Config) {},
-		"loopback":       func(c *Config) { c.AdminListen = "127.0.0.1:9090" },
-		"cap 100MiB":     func(c *Config) { c.Demo.Caps.MaxPushBytes = 100 << 20 },
+		"valid":      func(c *Config) {},
+		"loopback":   func(c *Config) { c.AdminListen = "127.0.0.1:9090" },
+		"cap 100MiB": func(c *Config) { c.Demo.Caps.MaxPushBytes = 100 << 20 },
+		"feed per ip equals max": func(c *Config) {
+			c.Demo.Caps.FeedMaxStreams = 4
+			c.Demo.Caps.FeedStreamsPerIP = 4
+		},
 		"trailing slash": func(c *Config) { c.Demo.PublicURL = "https://demo.example.com:8443/" },
 		"file url":       func(c *Config) { c.Repos["d"] = Repo{URL: "file://" + c.Repos["d"].URL, Demo: true} },
 	} {
@@ -194,5 +205,26 @@ func TestIsLoopbackListen(t *testing.T) {
 func TestDefaultConfigValidates(t *testing.T) {
 	if err := Default().Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDemoFeedCapsExplicitValuesLoad(t *testing.T) {
+	dir := t.TempDir()
+	y := "data_dir: " + filepath.Join(dir, "data") + "\nadmin_listen: \"\"\n" +
+		"demo:\n  enabled: true\n  public_url: https://demo.example.com\n  caps:\n    feed_max_streams: 7\n    feed_streams_per_ip: 2\n" +
+		"repos:\n  d:\n    url: " + filepath.Join(dir, "data", "demo", "d.git") + "\n    demo: true\n"
+	p := filepath.Join(dir, "g.yaml")
+	if err := os.WriteFile(p, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Demo.Caps.FeedMaxStreams != 7 || c.Demo.Caps.FeedStreamsPerIP != 2 {
+		t.Errorf("feed caps = %d/%d, want 7/2", c.Demo.Caps.FeedMaxStreams, c.Demo.Caps.FeedStreamsPerIP)
+	}
+	if c.Demo.Caps.MaxHeldPushes != 50 {
+		t.Errorf("other caps lost their defaults: %+v", c.Demo.Caps)
 	}
 }

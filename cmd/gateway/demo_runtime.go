@@ -14,6 +14,7 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/clientip"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/demo"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/demo/feed"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/demo/web"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/hook"
@@ -46,6 +47,9 @@ type demoRuntime struct {
 	gate    *demo.Gate
 	Watcher *demo.Watcher
 	now     func() time.Time
+
+	// Feed is the live verdict feed behind /demo/events; built by mountPublic.
+	Feed *feed.Feed
 
 	hasher  *demo.Hasher // salted visitor identity; nil until Prepare
 	visitor auth.User    // the reserved, disabled demo-visitor user
@@ -243,6 +247,16 @@ func (r *demoRuntime) mountPublic(srv *githttp.Server, rev web.Decider) error {
 	if r == nil {
 		return nil
 	}
+	fd, err := feed.New(feed.Options{
+		AuditLog:   r.cfg.AuditLogPath(),
+		ReportsDir: r.cfg.ReportsDir(),
+		EpochDir:   r.cfg.DemoDir(),
+		Log:        r.log,
+	})
+	if err != nil {
+		return err
+	}
+	r.Feed = fd
 	pages, err := web.New(web.Options{
 		Config:        r.cfg,
 		DB:            r.db,
@@ -250,11 +264,33 @@ func (r *demoRuntime) mountPublic(srv *githttp.Server, rev web.Decider) error {
 		VisitorUserID: r.visitor.ID,
 		Log:           r.log,
 		Now:           r.now,
+		Feed:          fd,
 	})
 	if err != nil {
 		return err
 	}
 	srv.Public = pages
 	r.Watcher.OnReset(func(string) { pages.Reset() })
+	// The feed swaps in a fresh audit follower and tells every open stream.
+	r.Watcher.OnReset(func(string) { fd.Reset() })
 	return nil
+}
+
+// RunFeed polls the audit log for the live feed until ctx ends. It is a no-op
+// in normal mode and before mountPublic.
+func (r *demoRuntime) RunFeed(ctx context.Context) {
+	if r == nil || r.Feed == nil {
+		return
+	}
+	r.Feed.Run(ctx)
+}
+
+// CloseFeed ends every open event stream. Serve calls it before the public
+// server's Shutdown, which would otherwise wait out its whole timeout for
+// streams that never end on their own.
+func (r *demoRuntime) CloseFeed() {
+	if r == nil || r.Feed == nil {
+		return
+	}
+	r.Feed.Close()
 }

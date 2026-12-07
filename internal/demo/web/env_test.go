@@ -23,6 +23,7 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/authlimit"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/clientip"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/demo/feed"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
@@ -64,6 +65,8 @@ type env struct {
 	userID    string
 	logs      *syncBuf
 	decider   Decider // what the handler uses; defaults to rev
+	alog      *audit.Log
+	feed      *feed.Feed // set when envOpts.withFeed
 }
 
 type envOpts struct {
@@ -71,6 +74,12 @@ type envOpts struct {
 	maxRefs        int
 	decisions      int
 	decider        func(*gateway.Reviewer) Decider
+	// withFeed builds a real feed over the env's audit log and serves
+	// /demo/events; the feed* values are the stream caps and heartbeat.
+	withFeed  bool
+	feedMax   int
+	feedPerIP int
+	heartbeat time.Duration
 }
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -136,7 +145,8 @@ func newEnv(t *testing.T, o envOpts) *env {
 		Upstream: config.UpstreamConfig{ForwardTimeout: time.Minute, ForwardMaxAttempts: 5},
 		Demo: config.DemoConfig{
 			Enabled: true, PublicURL: publicURL, ResetInterval: 6 * time.Hour,
-			Caps: config.DemoCaps{DecisionsPerIPPerMinute: o.decisions, MaxUpstreamRefs: o.maxRefs},
+			Caps: config.DemoCaps{DecisionsPerIPPerMinute: o.decisions, MaxUpstreamRefs: o.maxRefs,
+				FeedMaxStreams: o.feedMax, FeedStreamsPerIP: o.feedPerIP},
 		},
 	}
 	logs := &syncBuf{}
@@ -152,9 +162,33 @@ func newEnv(t *testing.T, o envOpts) *env {
 	if o.decider != nil {
 		dec = o.decider(rev)
 	}
+	var fd *feed.Feed
+	if o.withFeed {
+		demoDir := filepath.Join(dir, "demo")
+		if err := os.MkdirAll(demoDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(demoDir, "epoch"), []byte("abcdef0123456789abcdef0123456789\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fd, err = feed.New(feed.Options{
+			AuditLog: auditPath, ReportsDir: filepath.Join(dir, "reports"), EpochDir: demoDir,
+			Poll: 5 * time.Millisecond, ReportWait: 50 * time.Millisecond,
+			Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fctx, fcancel := context.WithCancel(context.Background())
+		fdone := make(chan struct{})
+		go func() { fd.Run(fctx); close(fdone) }()
+		t.Cleanup(func() { fcancel(); fd.Close(); <-fdone })
+	}
 	h, err := New(Options{
 		Config: cfg, DB: db, Reviewer: dec, VisitorUserID: u.ID, Log: log,
-		Now: func() time.Time { return time.Date(2026, 3, 1, 7, 30, 0, 0, time.UTC) },
+		Now:           func() time.Time { return time.Date(2026, 3, 1, 7, 30, 0, 0, time.UTC) },
+		Feed:          fd,
+		FeedHeartbeat: o.heartbeat,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +199,7 @@ func newEnv(t *testing.T, o envOpts) *env {
 	}
 	res.SetAnonymiser(func(a netip.Addr) string { return "demo-visitor:h" + strings.ReplaceAll(authlimit.Key(a), ":", "-") })
 	return &env{t: t, h: h, srv: res.Wrap(h), db: db, rev: rev, cfg: cfg, dir: dir,
-		auditPath: auditPath, upstream: up, userID: u.ID, logs: logs, decider: dec}
+		auditPath: auditPath, upstream: up, userID: u.ID, logs: logs, decider: dec, alog: al, feed: fd}
 }
 
 // addHold stores a hold with a real quarantine repository, so approving it can

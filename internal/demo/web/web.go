@@ -25,6 +25,7 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/clientip"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/demo"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/demo/feed"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 )
@@ -86,6 +87,12 @@ type Options struct {
 	// GitTimeout bounds each `git for-each-ref` of the upstream page.
 	// Defaults to 5s.
 	GitTimeout time.Duration
+	// Feed, when set, serves GET /demo/events (the live verdict feed). Nil
+	// leaves the route unregistered: a plain 404.
+	Feed *feed.Feed
+	// FeedHeartbeat is how often an idle stream gets a ": hb" comment.
+	// Defaults to 15s.
+	FeedHeartbeat time.Duration
 }
 
 // Handler is the public demo site.
@@ -99,6 +106,7 @@ type Handler struct {
 	origin  string
 	csrf    csrfKey
 	limiter *decisionLimiter
+	admit   *admission
 }
 
 // New builds the Handler. It fails on a missing or unusable option rather than
@@ -126,6 +134,17 @@ func New(o Options) (*Handler, error) {
 	if h.now == nil {
 		h.now = time.Now
 	}
+	caps := o.Config.Demo.Caps
+	if caps.FeedMaxStreams <= 0 {
+		caps.FeedMaxStreams = defaultFeedMaxStreams
+	}
+	if caps.FeedStreamsPerIP <= 0 {
+		caps.FeedStreamsPerIP = defaultFeedPerIP
+	}
+	h.admit = newAdmission(caps.FeedMaxStreams, caps.FeedStreamsPerIP)
+	if h.o.FeedHeartbeat <= 0 {
+		h.o.FeedHeartbeat = defaultFeedHeartbeat
+	}
 	if h.o.GitTimeout <= 0 {
 		h.o.GitTimeout = 5 * time.Second
 	}
@@ -141,6 +160,9 @@ func New(o Options) (*Handler, error) {
 	m.HandleFunc("POST /demo/holds/{id}/approve", h.decide(true))
 	m.HandleFunc("POST /demo/holds/{id}/reject", h.decide(false))
 	m.HandleFunc("GET /demo/upstream", h.upstream)
+	if o.Feed != nil {
+		m.HandleFunc("GET /demo/events", h.events)
+	}
 	// Everything else, whatever the method, is the same plain 404.
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
 	h.mux = m
