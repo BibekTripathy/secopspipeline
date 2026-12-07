@@ -533,6 +533,8 @@ demo:
     max_upstream_refs: 200
     feed_max_streams: 100
     feed_streams_per_ip: 3
+    tamper_per_ip_per_minute: 10
+    tamper_max_log_bytes: 2097152    # 2 MiB
 
 repos:
   demo/playground:
@@ -554,10 +556,13 @@ repos:
 | `demo.caps.max_upstream_refs` | `200` | Branches across the demo upstreams. A push that would exceed it is refused with "demo is full". |
 | `demo.caps.feed_max_streams` | `100` | Open live-feed streams (`GET /demo/events`) across all visitors. When reached, a new stream gets `503` with `Retry-After: 30`. |
 | `demo.caps.feed_streams_per_ip` | `3` | Open live-feed streams per visitor (the salted hash). Must not exceed `feed_max_streams`. Excess gets the same `503`. |
+| `demo.caps.tamper_per_ip_per_minute` | `10` | Tamper posts (`POST /demo/audit/tamper`) per visitor (the salted hash), in any 60 seconds. Excess gets `429` with `Retry-After`. |
+| `demo.caps.tamper_max_log_bytes` | `2097152` (2 MiB) | Largest audit log the tamper page copies into memory. Between 64 KiB and 4 MiB (the audit reader's longest line). A larger log gets a plain message instead of the page, until the next reset. Each tamper request holds up to two copies, and four run at once, so memory is bounded by about 4 x 2 x this value. |
 | `repos.<name>.demo` | `false` | Marks a repo visitors may push to. Requires `demo.enabled`. |
 
-Every `demo.caps` value must be greater than zero, and `feed_streams_per_ip`
-must not exceed `feed_max_streams`.
+Every `demo.caps` value must be greater than zero, `feed_streams_per_ip`
+must not exceed `feed_max_streams`, and `tamper_max_log_bytes` must be between
+65536 and 4194304.
 
 ### Startup rails
 
@@ -575,6 +580,7 @@ the disk by `demo.CheckStartup`, at `serve` and `demo reset`.
 | every `demo.caps` value is positive | `demo: every demo.caps value must be greater than zero` |
 | `feed_streams_per_ip` is at most `feed_max_streams` | `demo: demo.caps.feed_streams_per_ip N exceeds demo.caps.feed_max_streams M` |
 | `max_push_bytes` is at most 100 MiB | `demo: demo.caps.max_push_bytes N exceeds 100 MiB, Cloudflare's request body limit` |
+| `tamper_max_log_bytes` is between 64 KiB and 4 MiB | `demo: demo.caps.tamper_max_log_bytes N must be between 65536 and 4194304` |
 | no `scan.verify` provider is enabled | `demo: scan.verify.<github\|slack\|aws>.enabled must be false: ...` |
 | `admin_listen` is empty or loopback | `demo: admin_listen "..." must be empty or a loopback address` |
 | no upstream SSH key or known_hosts file | `demo: upstream.ssh_key_path and upstream.known_hosts_path must be empty: ...` |
@@ -611,7 +617,9 @@ half-configured demo cannot run as an ordinary gateway.
   visitor is `demo-visitor:<16 hex chars>`, a salted hash, never the address.
   The salt is in memory only and changes at every reset and restart.
 - **Public pages.** The public listener serves a landing page, the held
-  pushes (decidable by anyone, with a note), and what reached the upstream. The
+  pushes (decidable by anyone, with a note), what reached the upstream, and the
+  audit chain, where a visitor can tamper with a copy of the log in memory (see
+  [the demo guide](demo.md#tamper-with-the-audit-log)). The
   landing page also shows a read-only live feed of verdicts, fed by one script
   and a server-sent events stream (see [the demo guide](demo.md#live-feed)).
   Any other path there is a 404. These pages exist only in demo mode.

@@ -65,8 +65,12 @@ Derived from `Cloud & Security Project Ideas.pdf`, which sets the MVP at
       upstreams inside `data_dir`, no credential verification, loopback admin
       listener, no upstream keys). Visitors are logged and audited by a salted
       hash, never an address. Public server-rendered pages (held pushes,
-      upstream) need no JavaScript; the landing page adds a read-only live feed
-      of verdicts through one script. Everything is wiped on a schedule
+      upstream, the audit chain) need no JavaScript; the landing page adds a read-only live feed
+      of verdicts through one script. The audit page (`/demo/audit`) shows the
+      latest entries as linked blocks and lets a visitor tamper with an
+      in-memory copy of the log, checked by the real verifier and, for a
+      rewrite with recomputed hashes, by the anchors the gateway published.
+      Everything is wiped on a schedule
       (UTC multiples of `reset_interval`) or with `gateway demo reset`, and
       the audit chain restarts. Deployment files are in `deploy/demo/`. The
       hosted instance at gateway.bibektripathy.com is not live yet.
@@ -160,7 +164,9 @@ Things a reader should know are missing, rather than discover:
   admin dashboard shows for a hold.
 - **Audit anchors do not survive a demo reset.** A reset restarts the audit
   chain; anchors published before it no longer match the new chain, though the
-  new chain's first entry records the old chain's length and head.
+  new chain's first entry records the old chain's length and head. The demo's
+  audit page ignores anchors from before a reset, so it reports no anchor until
+  the next one is published.
 - **The demo's admin dashboard is reachable only from inside its container.**
   Demo mode requires a loopback `admin_listen`, so there is no browser path to
   it; metrics and logs come through `docker exec`.

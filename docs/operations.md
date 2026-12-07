@@ -514,6 +514,10 @@ What anchoring does and does not give you:
 Treat `-verify` without anchors as proof against accidental damage and casual
 edits, and protect the file with filesystem permissions as well.
 
+The [public demo](demo.md#tamper-with-the-audit-log) lets visitors try all of
+this on a copy of its log: a single edit, and a rewrite with every later hash
+recomputed.
+
 ### SARIF reports
 
 `<data_dir>/reports/<push-id>.sarif.json`, readable by GitHub code scanning,

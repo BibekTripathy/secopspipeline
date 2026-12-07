@@ -260,7 +260,16 @@ git path changes when it is.
 - a secret reaching the real remote, where it must be treated as compromised
   even after a force-push
 - a scanner crash being used as a bypass (`fail_closed`)
-- tampering with the record of a past verdict (hash-chained audit log)
+- tampering with the record of a past verdict (hash-chained audit log). On its
+  own the chain catches an edit in the middle of the log. It does not catch
+  tail truncation or a full rewrite with recomputed hashes, because both leave a
+  chain that verifies ([what the chain does not protect
+  against](operations.md#what-the-hash-chain-does-not-protect-against)).
+- truncating or rewriting the log, at or before the latest published anchor.
+  The gateway publishes the head of the log (entry count, hash, time) every
+  `audit.anchor_interval`, and `gateway audit -verify -anchors` finds any
+  truncation, rewrite or deletion of entries up to the latest anchor
+  ([Anchoring](operations.md#anchoring)).
 - a crafted repository name escaping the quarantine root (validated to at
   most two identifier segments)
 - the scanner itself leaking the secret it found (redaction everywhere)
@@ -276,6 +285,25 @@ git path changes when it is.
   of completeness.
 - history rewriting upstream. The gateway never force-pushes, but it cannot
   stop someone who can.
+- a rewrite of entries after the latest anchor. Until the next anchor is
+  published (up to `audit.anchor_interval`; with `0s` there are no anchors at
+  all), those entries can be dropped or rewritten with recomputed hashes
+  undetected.
+- an attacker who can also rewrite the anchor store. Anchors are only as safe
+  as the place the gateway's logs are shipped to.
+- anchors from before a demo reset. A reset restarts the chain, so they
+  describe a chain that no longer exists and never match the new one.
+
+**The public demo shows this.** Its audit page (`/demo/audit`, see [the demo
+guide](demo.md#tamper-with-the-audit-log)) lets a visitor edit a copy of the log
+in memory and run the real verifier on it: a single edit is caught by the
+chain, while an edit with every later hash recomputed verifies and is caught
+only by an anchor, and only when an anchor covers it. The demo reads the anchors
+from the gateway process's own record of what it published
+(`audit.RecordingSink`), which keeps the page self-contained. That is a
+demonstration, not a substitute for checking the shipped log with `gateway
+audit -verify -anchors`, which is the check that does not trust the gateway
+process.
 
 ## Reviewer dashboard
 
@@ -349,7 +377,11 @@ output).
   it, and read only up to that offset. The log is append-only, so those bytes
   cannot change, and a read during an append no longer reports a healthy log as
   broken. A torn final line already present at snapshot time, and tampering
-  inside the snapshot, are still errors.
+  inside the snapshot, are still errors. `ReadSnapshot` returns a private copy
+  of those same bytes (refusing a log over a size cap without reading it), and
+  `VerifyBytes`, `WalkBytes` and `VerifyAnchorsBytes` run the same verifier code
+  over such a copy. The public demo's audit page uses them to verify a copy it
+  has edited in memory (`audit.Rewrite`) without ever writing the real log.
 - **What is stored raw, and where.** The store and the quarantine repository
   keep the raw ref, because forwarding an approved push needs it. The audit
   log, the process logs, stored forward errors, the CLI and the dashboard carry

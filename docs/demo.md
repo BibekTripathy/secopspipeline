@@ -12,6 +12,12 @@ container, volume and config, in [`deploy/demo/`](../deploy/demo/).
   - [Limits](#limits)
   - [SSE through Cloudflare Tunnel](#sse-through-cloudflare-tunnel)
   - [Troubleshooting the live feed](#troubleshooting-the-live-feed)
+- [Tamper with the audit log](#tamper-with-the-audit-log)
+  - [What a visitor sees](#what-a-visitor-sees-1)
+  - [What the tamper form does](#what-the-tamper-form-does)
+  - [The anchor story](#the-anchor-story)
+  - [Limits](#limits-1)
+  - [Troubleshooting the audit page](#troubleshooting-the-audit-page)
 - [Threat model and safety rails](#threat-model-and-safety-rails)
 - [Bring-up with Dockge](#bring-up-with-dockge)
 - [Routing: cloudflared](#routing-cloudflared)
@@ -60,6 +66,9 @@ What a visitor can do:
   When nothing has been released the page says so.
 - **Watch the live feed** on the landing page: a read-only list of the
   gateway's recent verdicts ([Live feed](#live-feed)).
+- **Tamper with the audit log** at `/demo/audit`: see the latest entries as a
+  chain of linked blocks, and edit a copy of the log in memory to watch the
+  verifier catch it, or fail to ([Tamper with the audit log](#tamper-with-the-audit-log)).
 
 The public listener serves exactly these routes, and everything else is a
 404, whatever the method:
@@ -72,6 +81,8 @@ The public listener serves exactly these routes, and everything else is a
 | `GET /demo/holds/{id}` | one hold |
 | `POST /demo/holds/{id}/approve`, `.../reject` | a decision, with a required note |
 | `GET /demo/upstream` | what reached the upstream |
+| `GET /demo/audit` | the latest 30 audit entries as linked blocks, the real chain's verdict and the anchor line ([Tamper with the audit log](#tamper-with-the-audit-log)) |
+| `POST /demo/audit/tamper` | edit a copy of the log in memory and verify it; the real log is never written |
 | `GET /static/feed.js` | the landing page's feed script, the only script on the site |
 | `GET /demo/events` | the [live feed](#live-feed), as server-sent events |
 | the git endpoints | `info/refs` and `git-receive-pack` under `/<repo>.git/` (not `git-upload-pack`) |
@@ -297,6 +308,190 @@ passes the stream through as written is what the checks below establish.
 
 ---
 
+## Tamper with the audit log
+
+`/demo/audit` shows the latest entries of the demo's real audit log as a chain
+of linked blocks, says whether the real chain verifies, and lets a visitor try
+to tamper with a copy of the log. It is there to show what the hash chain
+catches, what it misses, and what an anchor adds. The page has no script, and
+its CSP is the default one above.
+
+### What a visitor sees
+
+`GET /demo/audit` lists the latest 30 entries, oldest first. Each is one block
+with its sequence number ("Entry 14"), the first 12 hex characters of its
+`prev_hash`, the first 12 of its `hash`, its verdict and its time (UTC). The
+block of the newest matching anchor is marked "anchored", in words as well as
+colour. **Nothing else of an entry is on the page**: no push id, repo, ref,
+visitor hash, reasons, revisions or counts. The handler decodes only those four
+members (`time`, `verdict`, `prev_hash`, `hash`) from each line, so the rest is
+never in memory there.
+
+Above the blocks:
+
+- **A banner from the real verifier**, run on the real log (`audit.VerifyBytes`,
+  the code behind `gateway audit -verify`). Green: "Chain verifies: N entries
+  since the last demo reset." Red, if the real chain is broken: "The real audit
+  log does not verify: entry N, ..." with the kind of failure and the stored and
+  recomputed hashes, and never a push id.
+- **An anchor line**, with one of these wordings:
+  - "Matches the anchor published at T (entry A); entries after A are not
+    covered yet."
+  - "No anchor has been published since the last demo reset. The gateway
+    publishes one every 5m when the log has changed." (the interval is
+    `audit.anchor_interval`)
+  - "Anchoring is turned off on this gateway (audit.anchor_interval: 0s)."
+  - In red: "The real audit log no longer matches the anchor published at T
+    (entry A)." ([Troubleshooting](#troubleshooting-the-audit-page))
+  - "Published anchors cannot be compared while the chain does not verify."
+
+An empty log says "The audit log is empty: nothing has been recorded since the
+last demo reset." A link to the page ("Audit log") is in the navigation of every
+page. The page is cached by the log's size and mtime plus the anchors, so
+repeated visits do not verify the log again.
+
+### What the tamper form does
+
+The form has an entry (one of the 30 shown), a field to change (`verdict`,
+`repo` or `timestamp`), a new value and a mode, and posts to
+`POST /demo/audit/tamper`. It is a normal HTML form, usable with the keyboard
+alone.
+
+- **It edits a copy, never the log.** The handler reads the log with
+  `audit.ReadSnapshot`: read-only, under a shared lock, bounded to the size at
+  the moment of the snapshot. The edit happens on that in-memory copy
+  (`audit.Rewrite`), and the page says "The real audit log was not touched:
+  this is a copy made in memory for your request." Nothing on this path opens
+  the log for writing.
+- **It runs the real verifier.** The copy is checked with `audit.VerifyBytes`
+  and `audit.VerifyAnchorsBytes`, which use the same code as `gateway audit
+  -verify` and `-verify -anchors`. The page never computes a hash, and neither
+  does the browser: there is no script on the page (the CSP has no
+  `script-src`), and the hashes in the result come from the verifier.
+- **Fields and values.** Only these three, and nothing else (`actor`, `push_id`,
+  `hash`, `prev_hash`, `reasons` and unknown names are refused with "That field
+  cannot be edited here. Only verdict, repo and timestamp can be changed."). A
+  value is 1 to 64 characters, and then:
+
+  | Field | Rule |
+  |---|---|
+  | `verdict` | 1 to 32 characters: lower-case letters, digits and hyphens (`^[a-z0-9-]{1,32}$`) |
+  | `repo` | 1 to 64 characters: letters, digits, dot, slash, underscore and hyphen (`^[A-Za-z0-9._/-]{1,64}$`) |
+  | `timestamp` | RFC 3339, for example `2026-01-02T03:04:05Z`, with a year from 2000 to 2100 |
+
+  A bad value is a 400 with the rule above; the real log is untouched. The
+  result page shows the new verdict or the normalised timestamp in the edited
+  block. **The repo value is never echoed**, old or new. A repo edit is
+  reported as "You changed the repo field of entry N. " before the sentence
+  below.
+- **Edit one entry** (`mode=edit`). Entry k is rewritten and keeps its stored
+  hashes, so the chain breaks there. Block k turns red, is marked "broken", and
+  reads "Entry k's contents no longer match its stored hash: stored `<64 hex>`,
+  recomputed `<64 hex>`." If the new value equals the stored one, the page says
+  "That value is already stored, so nothing changed and the chain still
+  verifies."
+- **Smarter attacker** (`mode=recompute`). Entries k to the end are re-sealed
+  with the package's own hashing, so the rewritten copy verifies on its own and
+  the page says so: "The rewritten copy verifies on its own: every later hash
+  was recomputed." What happens next depends on the anchors, below.
+
+### The anchor story
+
+The chain alone catches an edit in the middle and nothing more: a rewrite with
+every later hash recomputed verifies
+([Operations](operations.md#what-the-hash-chain-does-not-protect-against)).
+What catches it is an anchor, the head of the log published somewhere the
+attacker cannot rewrite ([Anchoring](operations.md#anchoring)). The page is
+honest about how far that goes:
+
+- **When anchors exist.** The gateway publishes an anchor at startup and every
+  `audit.anchor_interval` (default `5m`; the demo uses the default), and only
+  when the head of the log has changed.
+- **Which anchors count.** An anchor counts only if it was published since the
+  last demo reset (its time is not before entry 1's, the `demo-reset` entry)
+  and it matches the real log. Anchors from before a reset describe a chain
+  that no longer exists, so the page ignores them.
+- **Caught.** If the newest counting anchor is at entry A and the rewritten
+  entry k is at or before A, the page marks block A "broken": "Entry A no longer
+  has the hash the gateway published at T: published X, now Y."
+- **Not caught: the window after the latest anchor.** If k is after A, the
+  rewrite is newer than anything published, and the page says: "No published
+  anchor covers entry k yet (the newest covers entries up to A); a rewrite
+  made before the next anchor is not caught by anchoring." Block k is marked
+  "not covered by an anchor". This is the real limit of anchoring: a rewrite of
+  entries newer than the latest anchor goes unnoticed until the next one is
+  published, and the next anchor then records the rewritten head. The same
+  window exists in a real deployment; shorten `audit.anchor_interval` to shrink
+  it.
+- **No anchor yet.** After a reset there is no anchor until the next publish.
+  The page says "The rewritten copy verifies on its own: every later hash was
+  recomputed. No anchor has been published since the last demo reset, so
+  nothing here can catch this rewrite." With `audit.anchor_interval: 0s` the
+  second sentence is "Anchoring is turned off on this gateway
+  (audit.anchor_interval: 0s), so nothing here can catch this rewrite."
+- **Where the demo reads anchors.** From the gateway process's own record of
+  what it published (`audit.RecordingSink`: the newest 32, in memory, kept
+  across a reset but ignored if older than it). A real deployment does not do
+  that. It ships the gateway's logs off the host and checks the shipped log with
+  `gateway audit -verify -anchors exported.log`, which does not trust the
+  gateway process. The demo page is a demonstration of the mechanism, not a
+  substitute for that check.
+
+### Limits
+
+| Limit | Default | Setting | When it trips |
+|---|---|---|---|
+| Tamper posts per visitor | `10` per 60 seconds | `demo.caps.tamper_per_ip_per_minute` | `429` with `Retry-After`: "Too many tamper attempts from you in the last minute. Try again shortly." Cleared at every reset. |
+| Tamper runs at once, all visitors | `4` | not configurable | `503` with `Retry-After: 5`: "Other visitors are using this page right now. Try again in a few seconds." A visit to `GET /demo/audit` that has to re-verify takes one of the same four slots. |
+| Largest log the page copies | 2 MiB | `demo.caps.tamper_max_log_bytes` | "The audit log is larger than this page copies (N bytes, limit M); it is reset every 6h." (`GET`: `200`; `POST`: `503`, titled "Too large"). |
+| Form body | 4 KB | not configurable | the form cannot be read: `400` "The form could not be read." |
+
+A tamper post also needs an `Origin` header equal to `demo.public_url`'s origin
+(otherwise `403`: "This request did not come from this site, so it was
+refused.") and a CSRF token, the same pair as the decision forms (otherwise
+`403` with "This form is missing its security token or is out of date (the demo
+may have been reset). Reload the page and try again."). The checks run in that
+order (after reading the body, which is limited to 4 KB), then the per-visitor
+rate limit, the form fields, a free slot, the log size, and last that the entry
+is one of the 30 shown ("That entry is not one of the 30 shown; reload the
+page."). Each check runs before the next can cost anything. **Every response of both routes**,
+the 400, 429 and 503 pages included, goes through the same credential check as
+the other pages; a match is replaced by the fixed 500 "This page was withheld
+because it would have contained something that looks like a credential."
+
+### Troubleshooting the audit page
+
+- **"Other visitors are using this page right now."** This is the `503` for
+  more than four concurrent runs. It clears in seconds (`Retry-After: 5`).
+  Persistent `503`s mean the log is large or the host is slow: look at
+  `demo.caps.tamper_max_log_bytes` and the CPU limit.
+- **"The audit log is larger than this page copies".** The log is over
+  `tamper_max_log_bytes`. The next reset (every 6 hours) restarts the chain and
+  clears it. Raise the cap only up to 4 MiB, and remember each request holds up
+  to two copies.
+- **"No anchor has been published since the last demo reset."** Normal for up to
+  one anchor interval after a reset: the gateway publishes the next anchor at
+  its next tick, when the log has changed (a reset writes a new entry 1, so it
+  has). A restart of the gateway clears the in-memory record, but the gateway
+  anchors once as it starts. If the line stays for much longer than the
+  interval, look for `audit anchoring failed; will retry` in the logs, or
+  `audit.anchor_interval: 0s`.
+- **"The real audit log no longer matches the anchor published at T (entry A)"**
+  (red). The real log changed after the gateway published that anchor. That is
+  either real tampering with `audit.jsonl` or a bug, not something a visitor
+  did: the tamper form only edits copies. Run `gateway audit -verify` in the
+  container ([Watching it](#watching-it)) to see whether the chain itself
+  breaks. If it passes, the log was truncated or rewritten with recomputed
+  hashes, which only anchors can show: check the shipped log with `gateway audit
+  -verify -anchors exported-gateway.log`
+  ([Operations](operations.md#anchoring)). Do not reset to make the line go
+  away before you have looked.
+- **A red banner, "The real audit log does not verify".** The same advice: run
+  `gateway audit -verify`. The [live feed](#troubleshooting-the-live-feed) stops
+  at the same break.
+
+---
+
 ## Threat model and safety rails
 
 Anyone on the internet can send this instance arbitrary git data and
@@ -318,7 +513,7 @@ hold. The refusals come from `internal/config` (at load) and `internal/demo`
 | `admin_listen` is loopback or empty | `demo: admin_listen "..." must be empty or a loopback address` |
 | No upstream SSH key or known_hosts file is configured | `demo: upstream.ssh_key_path and upstream.known_hosts_path must be empty` |
 | At least one repo is marked `demo: true` | `demo: at least one repo must set demo: true` |
-| Public URL is https, `reset_interval` is at least 1m, `reset_wait` is positive, caps are positive and `max_push_bytes` is at most Cloudflare's 100 MiB | `demo: demo.public_url ...`, `demo: demo.reset_interval must be at least 1m`, `demo: demo.reset_wait must be positive`, `demo: every demo.caps value must be greater than zero`, `demo: demo.caps.max_push_bytes ...` |
+| Public URL is https, `reset_interval` is at least 1m, `reset_wait` is positive, caps are positive, `max_push_bytes` is at most Cloudflare's 100 MiB and `tamper_max_log_bytes` is between 64 KiB and 4 MiB | `demo: demo.public_url ...`, `demo: demo.reset_interval must be at least 1m`, `demo: demo.reset_wait must be positive`, `demo: every demo.caps value must be greater than zero`, `demo: demo.caps.max_push_bytes ...`, `demo: demo.caps.tamper_max_log_bytes N must be between 65536 and 4194304` |
 | No enabled user named `demo-visitor` exists (checked by `serve`) | `demo: user "demo-visitor" exists and is enabled; it is reserved ...` |
 
 A repo marked `demo: true` without `demo.enabled` is refused too
@@ -332,7 +527,7 @@ it, which is why `serve` refuses to start if an enabled user of that name
 exists.
 
 What a visitor can reach: the public listener only (the landing page, the
-holds and upstream pages, the git endpoints), and only the demo repository. What they
+holds, upstream and audit pages, the git endpoints), and only the demo repository. What they
 cannot reach: any network host (nothing is verified or forwarded outside the
 container), the admin listener, the dashboard, tokens, or the host. The
 container has no published ports, a read-only filesystem, no capabilities and
@@ -555,6 +750,14 @@ two seconds.
 - The live feed shows only the four event fields described in [Live feed](#what-an-event-contains).
   Its in-memory ring of recent events holds those same keys, is cleared at every
   reset, and is rebuilt from the audit log at startup. It never carries a visitor hash.
+- The audit page ([Tamper with the audit log](#tamper-with-the-audit-log))
+  shows, per entry, only its number, the short `prev_hash` and `hash`, the
+  verdict and the time. It never carries a push id, repo, ref, visitor hash,
+  reasons, revisions or counts, and the repo value a visitor types into the
+  tamper form is never echoed back. A visitor's edit lives in memory for the
+  length of one request and is not stored or logged: the log line for a tamper
+  records the field, the mode, the entry number and the outcome, with the
+  salted visitor hash as for other requests.
 - The audit log, the database and the gateway's own logs never contain a raw
   visitor address. That is tested by searching the data directory and the
   captured logs.
@@ -577,6 +780,8 @@ two seconds.
 | `limits.max_concurrent_pushes` | `2` | Extra pushes wait out a 503 |
 | `demo.caps.pushes_per_ip_per_minute`, `push_burst` | `6`, `3` | Per visitor (the salted hash), anonymous pushes only |
 | `demo.caps.feed_max_streams`, `feed_streams_per_ip` | `100`, `3` | Open live-feed streams, in total and per visitor ([Live feed](#limits)) |
+| `demo.caps.tamper_per_ip_per_minute` | `10` | Tamper posts per visitor per minute ([Limits](#limits-1)) |
+| `demo.caps.tamper_max_log_bytes` | 2 MiB | The audit log copied into memory per tamper request, at most two copies each and four requests at once, so at most 16 MiB at the default, of the 512 MiB |
 | `limits.pushes_per_minute`, `push_burst` | `30`, `10` | Per user name; an anonymous visitor's name is their hash, so this is per visitor too, not shared |
 | `demo.caps.max_push_bytes`, `scan.max_push_bytes` | 5 MiB | Small, and far under Cloudflare's 100 MB |
 | `tmpfs` | 64 MB each | `/tmp` and `HOME` cannot grow |
@@ -590,6 +795,9 @@ What a visitor sees when a limit trips:
 | Too many approve/reject calls | `429`, with `Retry-After`, on the page |
 | Gateway busy (`max_concurrent_pushes`) | `503`, with `Retry-After` |
 | Too many live-feed streams | `503`, with `Retry-After: 30`: "live feed is full, try again shortly" |
+| Too many tamper posts from one visitor | `429`, with `Retry-After`, on the page |
+| Four tamper runs already going | `503`, with `Retry-After: 5`: "Other visitors are using this page right now. Try again in a few seconds." |
+| Audit log over `tamper_max_log_bytes` | "The audit log is larger than this page copies ..." (`200` on `GET /demo/audit`, `503` on the post) |
 | Push over the size cap | `413` |
 | Reset in progress | `503`, with `Retry-After: 60`: "demo is resetting; try again in a minute" (pushes, and approve/reject posts) |
 | Too many holds or refs | refused with `remote:` "demo is full, next reset at <time>" |
@@ -608,8 +816,18 @@ push, so they reach the terminal as `remote:` lines.
 - **Audit anchors do not survive a reset.** The new chain's first entry
   (verdict `demo-reset`, actor `system`) records the old chain's entry count
   and head hash, but anchors published before the reset no longer match the
-  new chain. Verify with `audit -verify` without `-anchors`, or discard older
-  anchors at each reset.
+  new chain. The audit page ignores them: it counts only anchors published
+  since the reset, so after a reset it says "No anchor has been published since
+  the last demo reset." until the next publish. With `audit -verify -anchors`,
+  use only anchors published since the last reset, or verify without
+  `-anchors`. An old anchor file reports
+  "log truncated or rewritten" for the old chain, which is expected, not
+  tampering.
+- **The audit page's anchor check is a demonstration.** It reads anchors from
+  the gateway process's own record of what it published, and a rewrite of
+  entries newer than the latest anchor is not caught until the next anchor
+  ([The anchor story](#the-anchor-story)). The check that does not trust the
+  gateway is `audit -verify -anchors` against the shipped log.
 - **Admin dashboard sessions end at every reset**, as do visitors' CSRF keys
   and rate-limit state.
 - **A reset missed while the process was down is not made up.** At startup

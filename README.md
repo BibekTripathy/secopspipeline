@@ -235,7 +235,7 @@ The current release is **v0.2.0**. On top of the core gateway it adds the
 reviewer web dashboard and credential verification for GitHub, Slack and AWS
 (off by default).
 
-The MVP is complete and tested: 865 test functions across 31 packages,
+The MVP is complete and tested: 907 test functions across 31 packages,
 including an end-to-end suite that drives a real `git push`.
 
 <!-- counted with: grep -rhE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | wc -l  and  grep -rlE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | xargs -n1 dirname | sort -u | wc -l  (top-level Test functions, TestMain excluded; packages containing at least one) -->
