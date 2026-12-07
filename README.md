@@ -11,7 +11,7 @@ skip.
 [![ci](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/ci.yml)
 [![release](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/release.yml/badge.svg)](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/release.yml)
 
-**Live demo:** <https://gateway.bibektripathy.com> (not live yet). Anyone will
+**Live demo:** <https://secopspipeline.bibektripathy.com> (not live yet). Anyone will
 be able to push an example secret to it without a token; see
 [the demo guide](docs/demo.md).
 
@@ -231,9 +231,19 @@ file, and ten regexes run against every line.
 
 ## Status
 
-The current release is **v0.2.0**. On top of the core gateway it adds the
-reviewer web dashboard and credential verification for GitHub, Slack and AWS
-(off by default).
+The current release is **v0.3.0**. v0.2.0 added the reviewer web dashboard and
+credential verification for GitHub, Slack and AWS (off by default). v0.3.0 adds:
+
+- dashboard improvements: the overview is counted from the audit log, and a
+  held push can be expired from the dashboard or the CLI;
+- the real client address behind a trusted reverse proxy, with rate limits on
+  dashboard logins and back-off for git clients that keep presenting failing
+  credentials;
+- demo mode: a public instance where anyone can push an example secret without
+  a token, with a live feed of what the gateway just did and an audit-chain
+  page where a visitor can tamper with an in-memory copy of the log;
+- an Aho-Corasick prefilter, so the secrets scanner checks each line against
+  one automaton before it runs any regex.
 
 The MVP is complete and tested: 907 test functions across 31 packages,
 including an end-to-end suite that drives a real `git push`.

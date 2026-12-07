@@ -1,14 +1,15 @@
-# Public "try to leak a secret" demo, served at https://gateway.bibektripathy.com
+# Public "try to leak a secret" demo, served at https://secopspipeline.bibektripathy.com
 # through an EXISTING cloudflared container.
 #
 # This stack is separate from any real gateway: its own container, its own
 # volume, its own config. It publishes NO host ports; the only way in is
 # cloudflared, over the shared docker network below. Runbook: docs/demo.md.
 #
-#   CLOUDFLARED_NETWORK=cloudflared docker compose up -d --build
+#   CLOUDFLARED_NETWORK=cloudflared docker compose up -d
 #
-# With Dockge, put this directory in the stacks directory and set
-# CLOUDFLARED_NETWORK in the stack's .env.
+# With Dockge, put compose.yaml, gateway.yaml and policy.yaml in the stack
+# folder (/opt/stacks/<name>/) and set CLOUDFLARED_NETWORK in the stack's
+# .env. The image is pulled from ghcr.io; nothing is built on the server.
 
 name: gateway-demo
 
@@ -16,17 +17,20 @@ services:
   gateway-demo:
     container_name: gateway-demo
 
-    # Built from this repository by default, because the demo needs code that
-    # may not be in a published image yet (the build context is the repo root).
-    build:
-      context: ../..
-      dockerfile: Dockerfile
-      args:
-        VERSION: demo
-    # Once an image containing demo mode is published (on a v* tag or a push
-    # to main, see docs/operations.md "Tags"), you can drop `build:` and use
-    # one instead. Pin a tag rather than `latest`:
-    # image: ghcr.io/bibektripathy/secopspipeline:<tag>
+    # Published release image, so the stack deploys as-is from a Dockge
+    # stacks folder. Pin a version tag rather than `latest`. Pinning by digest
+    # (image: ghcr.io/bibektripathy/secopspipeline@sha256:...) is stricter:
+    # a tag can be moved, a digest cannot.
+    image: ghcr.io/bibektripathy/secopspipeline:0.3.0
+
+    # To build from source instead, replace `image:` with this. It only works
+    # from inside a repository checkout (the build context is the repo root),
+    # not from a copied stack folder:
+    # build:
+    #   context: ../..
+    #   dockerfile: Dockerfile
+    #   args:
+    #     VERSION: demo
 
     # The image ENTRYPOINT is `tini -- gateway`, so this is gateway's argv.
     command: ["serve", "-config", "/etc/gateway/gateway.yaml"]

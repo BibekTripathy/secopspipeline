@@ -73,7 +73,7 @@ Derived from `Cloud & Security Project Ideas.pdf`, which sets the MVP at
       Everything is wiped on a schedule
       (UTC multiples of `reset_interval`) or with `gateway demo reset`, and
       the audit chain restarts. Deployment files are in `deploy/demo/`. The
-      hosted instance at gateway.bibektripathy.com is not live yet.
+      hosted instance at secopspipeline.bibektripathy.com is not live yet.
 
 ## MVP remaining
 

@@ -25,7 +25,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Alpine rather than scratch or distroless: the gateway shells out to
 # git for every push, and needs openssh-client to forward over SSH.
 # Those are hard requirements, not conveniences.
-FROM alpine:3.21
+FROM alpine:3.25
 
 RUN apk add --no-cache \
       git \
