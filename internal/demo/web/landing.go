@@ -79,6 +79,8 @@ type landingPage struct {
 	PublicURL string
 	Snippets  []snippet
 	Labels    []ruleLabel
+	// FeedRetryMS is the data-retry-ms of the feed list, 0 for none.
+	FeedRetryMS int64
 }
 
 // snippetSpecs are the static parts of the three snippets.
@@ -152,7 +154,7 @@ func (h *Handler) landing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var buf strings.Builder
-	page := landingPage{base: h.base("Try it"), Repo: repos[0], PublicURL: h.o.Config.Demo.PublicURL, Snippets: snips, Labels: h.labels}
+	page := landingPage{base: h.base("Try it"), Repo: repos[0], PublicURL: h.o.Config.Demo.PublicURL, Snippets: snips, Labels: h.labels, FeedRetryMS: h.o.FeedClientRetry.Milliseconds()}
 	if err := h.tmpl.ExecuteTemplate(&buf, "landing.html", page); err != nil {
 		h.log.Error("demo landing page", "error", err)
 		h.message(w, http.StatusInternalServerError, "Error", "The page could not be rendered.", "/")

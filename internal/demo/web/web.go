@@ -102,6 +102,12 @@ type Options struct {
 	// FeedHeartbeat is how often an idle stream gets a ": hb" comment.
 	// Defaults to 15s.
 	FeedHeartbeat time.Duration
+	// FeedClientRetry, when non-zero, is rendered as data-retry-ms on the
+	// landing page's feed list: how long feed.js waits before it opens a new
+	// event stream after the server refused one (EventSource does not retry a
+	// non-200 response). Zero leaves the attribute out and the script uses its
+	// default of 30 s. It exists so tests need not wait that long.
+	FeedClientRetry time.Duration
 }
 
 // Handler is the public demo site.

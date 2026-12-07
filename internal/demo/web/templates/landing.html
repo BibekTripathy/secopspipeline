@@ -7,7 +7,7 @@
 <div class="feed-head"><h2 id="feed-h">Live: what the gateway just did</h2><span id="feed-conn" class="feed-conn" role="status"></span></div>
 <noscript><p class="muted">The live feed needs JavaScript; everything else on this site works without it.</p></noscript>
 <p id="feed-note" class="muted" role="status"></p>
-<ol id="feed" aria-live="polite"></ol>
+<ol id="feed" aria-live="polite"{{with .FeedRetryMS}} data-retry-ms="{{.}}"{{end}}></ol>
 <dl id="rule-labels" hidden>{{range .Labels}}<dt>{{.ID}}</dt><dd>{{.Label}}</dd>{{end}}</dl>
 </section>
 

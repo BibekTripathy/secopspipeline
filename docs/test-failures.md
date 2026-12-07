@@ -741,3 +741,24 @@ was changed.
   type sequence assertion had already passed.
 - Fix: none to the implementation. The loop now `continue`s past the decision
   rows so every feed-reported row is counted. No assertion was weakened.
+
+## TestDashboardDOMRedactionFeedRecovers (test/e2e/dashboard_dom_feed_retry_test.go), first run against the old feed.js
+
+- Error: `dom-feed-retry: FAIL timed out after 20000 ms waiting for the
+  unavailable status (status "Reconnecting…", 0 items)`. With the visitor's one
+  stream slot held, the page's `GET /demo/events` got `503`, and the status
+  stayed on "Reconnecting…" for good.
+- Cause: a bug in feed.js, found while writing this test, not a test bug.
+  `EventSource` retries a network error or a stream that ended, but a response
+  that is not `200` with `text/event-stream` (the `503` of a full feed, or a
+  502/503/530 from a proxy during a restart) fails the connection for good
+  (readyState CLOSED, no retry). The script only set "Reconnecting…" in its
+  error handler.
+- Fix: feed.js moves the setup into `connect()`. When the error handler sees
+  readyState CLOSED it shows "Live feed unavailable; retrying in Ns", closes the
+  instance and makes a new one after a single timer (30 s plus up to a third of
+  jitter; `data-retry-ms` on the feed list, rendered only when
+  `Options.FeedClientRetry` is set, shortens it for tests). A new instance cannot
+  send Last-Event-ID, so the list is cleared when it opens, before the server's
+  replay arrives. The new test also fails if that clearing is removed (6 items
+  instead of 3). No assertion was weakened.

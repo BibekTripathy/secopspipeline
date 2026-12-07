@@ -125,8 +125,10 @@ The page keeps the 20 newest events, newest first. Each line reads as the rule
 label from the landing page's own list (the first rule, then "and N more"),
 the outcome and a relative time, for example `<rule> · blocked · 2 min ago`.
 A push with no rules reads "A push was released", or "A push · blocked" (or
-"A push · held for review"). The times refresh every 5 seconds. The line next to the heading says "Live" or
-"Reconnecting…". Without JavaScript the list stays empty, and a notice says the
+"A push · held for review"). The times refresh every 5 seconds. The line next to the heading says "Live",
+"Reconnecting…" (the browser is retrying by itself) or "Live feed unavailable;
+retrying in 30s" (the server or a proxy refused the stream; the page tries
+again on its own). Without JavaScript the list stays empty, and a notice says the
 feed needs it.
 
 ### What an event contains
@@ -267,8 +269,12 @@ passes the stream through as written is what the checks below establish.
 
 - **"live feed is full".** The stream was refused with `503`, because either
   `feed_max_streams` or `feed_streams_per_ip` is reached. The page shows
-  "Reconnecting…" and stays there, because `EventSource` does not retry a `503`.
-  The page must be reloaded to try again. The body `live feed is full, try again
+  "Live feed unavailable; retrying in 30s" (the number is 30 to 40, a random
+  spread so that clients do not return all at once). `EventSource` does not
+  retry a non-`200` response, so the page's script opens a new stream itself and
+  the feed comes back by itself once a slot is free; it reloads nothing and
+  shows the replayed events once. A `502`, `503` or `530` from a proxy while the
+  gateway restarts is handled the same way. The body `live feed is full, try again
   shortly` shows only when `/demo/events` is opened directly. Raise the caps in
   [`demo.caps`](configuration.md#demo-mode) if real use needs it. If the feed is
   full with few visitors, check `server.trusted_proxies`

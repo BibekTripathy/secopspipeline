@@ -80,6 +80,8 @@ type envOpts struct {
 	feedMax   int
 	feedPerIP int
 	heartbeat time.Duration
+	// clientRetry is Options.FeedClientRetry.
+	clientRetry time.Duration
 }
 
 func git(t *testing.T, dir string, args ...string) string {
@@ -186,9 +188,10 @@ func newEnv(t *testing.T, o envOpts) *env {
 	}
 	h, err := New(Options{
 		Config: cfg, DB: db, Reviewer: dec, VisitorUserID: u.ID, Log: log,
-		Now:           func() time.Time { return time.Date(2026, 3, 1, 7, 30, 0, 0, time.UTC) },
-		Feed:          fd,
-		FeedHeartbeat: o.heartbeat,
+		Now:             func() time.Time { return time.Date(2026, 3, 1, 7, 30, 0, 0, time.UTC) },
+		Feed:            fd,
+		FeedHeartbeat:   o.heartbeat,
+		FeedClientRetry: o.clientRetry,
 	})
 	if err != nil {
 		t.Fatal(err)

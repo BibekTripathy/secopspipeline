@@ -90,19 +90,52 @@
 
   function setConn(text) { if (conn) { conn.textContent = text; } }
 
+  // EventSource retries a network error or a stream that ended by itself, but
+  // fails for good (readyState CLOSED) on a response that is not 200 with
+  // text/event-stream: the 503 of a full feed, or a 502/503/530 from a proxy
+  // while the gateway restarts. Then this script makes a new EventSource after
+  // a delay: data-retry-ms (set by the server for tests) or 30 s, plus up to a
+  // third as jitter so that clients do not all return at once.
+  var base = parseInt(list.getAttribute('data-retry-ms'), 10);
+  if (!(base > 0)) { base = 30000; }
+  var timer = null;
+  var manual = false; // this instance replaces a failed one
+
+  function connect() {
+    timer = null;
+    var cur = new EventSource('/demo/events');
+    cur.onopen = function () {
+      setConn('Live');
+      if (manual) {
+        // A new EventSource cannot send Last-Event-ID, so the server replays
+        // its last events again. Start from an empty list so none doubles up.
+        manual = false;
+        while (list.firstChild) { list.removeChild(list.firstChild); }
+        showEmpty();
+      }
+    };
+    cur.onerror = function () {
+      if (cur.readyState !== EventSource.CLOSED) { setConn('Reconnecting…'); return; }
+      cur.close();
+      if (timer !== null) { return; }
+      var delay = base + Math.random() * base / 3;
+      setConn('Live feed unavailable; retrying in ' + Math.max(1, Math.round(delay / 1000)) + 's');
+      manual = true;
+      timer = setTimeout(connect, delay);
+    };
+    cur.addEventListener('message', function (e) {
+      var ev;
+      try { ev = JSON.parse(e.data); } catch (err) { return; }
+      if (valid(ev)) { add(ev); }
+    });
+    cur.addEventListener('reset', function () {
+      while (list.firstChild) { list.removeChild(list.firstChild); }
+      showEmpty();
+      if (note) { note.textContent = 'The demo was just reset.'; }
+    });
+  }
+
   showEmpty();
-  var es = new EventSource('/demo/events');
-  es.onopen = function () { setConn('Live'); };
-  es.onerror = function () { setConn('Reconnecting…'); };
-  es.addEventListener('message', function (e) {
-    var ev;
-    try { ev = JSON.parse(e.data); } catch (err) { return; }
-    if (valid(ev)) { add(ev); }
-  });
-  es.addEventListener('reset', function () {
-    while (list.firstChild) { list.removeChild(list.firstChild); }
-    showEmpty();
-    if (note) { note.textContent = 'The demo was just reset.'; }
-  });
+  connect();
   setInterval(refresh, 5000);
 }());

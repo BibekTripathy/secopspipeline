@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner/secrets"
@@ -181,4 +182,33 @@ func TestRuleLabelMap(t *testing.T) {
 
 func unescape(s string) string {
 	return strings.NewReplacer("&#39;", "'", "&#34;", `"`, "&amp;", "&", "&lt;", "<", "&gt;", ">").Replace(s)
+}
+
+func TestFeedClientRetryAttribute(t *testing.T) {
+	if body := newEnv(t, envOpts{}).get("/").Body.String(); strings.Contains(body, "data-retry-ms") {
+		t.Errorf("the landing page sets data-retry-ms by default:\n%s", body)
+	}
+	body := newEnv(t, envOpts{clientRetry: 1500 * time.Millisecond}).get("/").Body.String()
+	if !strings.Contains(body, `<ol id="feed" aria-live="polite" data-retry-ms="1500">`) {
+		t.Errorf("the feed list does not carry data-retry-ms=\"1500\":\n%s", body)
+	}
+	// Only the landing page has a feed.
+	if strings.Contains(newEnv(t, envOpts{clientRetry: time.Second}).get("/demo/holds").Body.String(), "data-retry-ms") {
+		t.Error("/demo/holds carries data-retry-ms")
+	}
+}
+
+func TestFeedScriptRetriesAFailedStream(t *testing.T) {
+	js := string(feedJS)
+	for _, want := range []string{"EventSource.CLOSED", "cur.close()", "data-retry-ms", "30000", "setTimeout(connect, delay)", "function connect()"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("feed.js lacks %q", want)
+		}
+	}
+	if n := strings.Count(js, "setTimeout("); n != 1 {
+		t.Errorf("feed.js has %d setTimeout calls, want the one retry timer", n)
+	}
+	if n := strings.Count(js, "new EventSource("); n != 1 {
+		t.Errorf("feed.js has %d EventSource constructions, want one (inside connect)", n)
+	}
 }
