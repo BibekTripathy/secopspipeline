@@ -17,13 +17,25 @@ import (
 
 func wantHeaders(t *testing.T, rr *httptest.ResponseRecorder, what string) {
 	t.Helper()
-	for k, v := range securityHeaders {
-		if got := rr.Header().Get(k); got != v {
-			t.Errorf("%s: header %s = %q, want %q", what, k, got, v)
-		}
+	wantOtherHeaders(t, rr, what)
+	if got, want := rr.Header().Get("Content-Security-Policy"), securityHeaders["Content-Security-Policy"]; got != want {
+		t.Errorf("%s: CSP = %q, want %q", what, got, want)
 	}
 	if csp := rr.Header().Get("Content-Security-Policy"); strings.Contains(csp, "script") || !strings.Contains(csp, "default-src 'none'") {
 		t.Errorf("%s: CSP %q must have no script source", what, csp)
+	}
+}
+
+// wantOtherHeaders checks every security header except the CSP.
+func wantOtherHeaders(t *testing.T, rr *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	for k, v := range securityHeaders {
+		if k == "Content-Security-Policy" {
+			continue
+		}
+		if got := rr.Header().Get(k); got != v {
+			t.Errorf("%s: header %s = %q, want %q", what, k, got, v)
+		}
 	}
 }
 
@@ -49,10 +61,15 @@ func TestLandingPage(t *testing.T) {
 			t.Errorf("landing page lacks %q", want)
 		}
 	}
-	if strings.Contains(strings.ToLower(body), "<script") {
-		t.Error("landing page has a script element")
+	// The live feed is the one script on the site: exactly one same-origin
+	// script tag, no inline body. (Every other page still has none.)
+	if n := strings.Count(strings.ToLower(body), "<script"); n != 1 || !strings.Contains(body, `<script src="/static/feed.js" defer></script>`) {
+		t.Errorf("landing page must have exactly one script, /static/feed.js; found %d", n)
 	}
-	wantHeaders(t, rr, "landing")
+	wantOtherHeaders(t, rr, "landing")
+	if got := rr.Header().Get("Content-Security-Policy"); got != landingCSP {
+		t.Errorf("landing CSP = %q, want %q", got, landingCSP)
+	}
 
 	// Three distinct random branches, regenerated at every page load.
 	branchRe := regexp.MustCompile(`HEAD:refs/heads/(try/[0-9a-f]{8})`)

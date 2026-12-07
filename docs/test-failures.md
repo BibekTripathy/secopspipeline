@@ -714,3 +714,19 @@ was changed.
   existing events and subscribe after that, so the events already published
   are replayed and the first live message is the one under test. No assertion
   was weakened.
+
+## TestDashboardDOMRedactionPublicDemo (test/e2e/dashboard_dom_public_test.go), after the landing-page feed
+
+- Error: `FAIL [landing] HTML response / contains a <script tag` (from
+  web/scripts/dom-public-demo.mjs, which runs every public page with
+  `noScripts: true`).
+- Cause: not a regression. The test enforces the earlier requirement that the
+  public pages carry no JavaScript at all. The live feed asked for on the
+  landing page needs one same-origin script, `/static/feed.js`, under a
+  landing-only CSP (`script-src 'self'; connect-src 'self';
+  require-trusted-types-for 'script'`), so that one expectation is now out of
+  date for `/` only.
+- Fix: the next commit (the feed's browser test) changes the expectation for
+  `/` to "exactly one script, src=/static/feed.js, no inline script, no inline
+  handlers, no javascript: URLs" and keeps "no script at all" for every other
+  public page. No other check was changed or loosened.

@@ -3,6 +3,14 @@
 <p>This gateway sits between a git client and a repository. Every push is parked in quarantine and scanned. A clean push is released to the upstream, a push that needs a human is held until someone approves or rejects it, and a push with a definite secret is blocked and never leaves quarantine. Push to a <code>try/*</code> branch of <code>{{.Repo}}</code> with the commands below, then look at the <a href="/demo/holds">held pushes</a> and the <a href="/demo/upstream">upstream</a>. Nothing needs an account.</p>
 <p class="muted">Next reset: <strong>{{.NextReset}}</strong>. Everything pushed here, held or released, is deleted then.</p>
 
+<section aria-labelledby="feed-h">
+<div class="feed-head"><h2 id="feed-h">Live: what the gateway just did</h2><span id="feed-conn" class="feed-conn" role="status"></span></div>
+<noscript><p class="muted">The live feed needs JavaScript; everything else on this site works without it.</p></noscript>
+<p id="feed-note" class="muted" role="status"></p>
+<ol id="feed" aria-live="polite"></ol>
+<dl id="rule-labels" hidden>{{range .Labels}}<dt>{{.ID}}</dt><dd>{{.Label}}</dd>{{end}}</dl>
+</section>
+
 <p><strong>The two keys below are AWS's own published example values</strong>, taken from AWS's documentation. They belong to no account and grant nothing. They are here because the scanner is built to recognise exactly their shape. Do not push real credentials.</p>
 
 {{range .Snippets}}
@@ -10,4 +18,5 @@
 <p>{{.Explain}} Result: <span class="verdict-{{.Verdict}}">{{.Verdict}}</span>. {{.Outcome}}</p>
 <pre>{{.Script}}</pre>
 {{end}}
+<script src="/static/feed.js" defer></script>
 {{template "foot" .}}

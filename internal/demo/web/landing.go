@@ -6,7 +6,50 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner/iac"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner/secrets"
 )
+
+// ruleLabel is one rule id and its human label, for the live feed.
+type ruleLabel struct{ ID, Label string }
+
+// signatureLabels name the signature scanner's rule ids; it keeps no list of
+// its own (internal/demo/feed tests that none is missing).
+var signatureLabels = []ruleLabel{
+	{"commit-signature-invalid", "Invalid commit signature"},
+	{"commit-signature-untrusted", "Commit signed by an untrusted key"},
+	{"commit-unsigned", "Unsigned commit"},
+	{finding.RuleSecretsSkipped, "Secrets scan skipped"},
+	{finding.RuleIaCSkipped, "Infrastructure scan skipped"},
+	{finding.RuleDepsSkipped, "Dependency scan skipped"},
+}
+
+// buildRuleLabels lists the static descriptions of the rule sets compiled into
+// this binary: secrets (Description), IaC (Message) and the signature scanner.
+// Advisory ids of the dependency scanner are not listed; the feed shows the id.
+// It holds nothing that came from a push.
+func buildRuleLabels() []ruleLabel {
+	var out []ruleLabel
+	for _, r := range secrets.DefaultRules {
+		out = append(out, ruleLabel{r.ID, r.Description})
+	}
+	for _, r := range iac.DefaultRules {
+		out = append(out, ruleLabel{r.ID, upperFirst(r.Message)})
+	}
+	return append(out, signatureLabels...)
+}
+
+func upperFirst(s string) string {
+	r, n := utf8.DecodeRuneInString(s)
+	if r == utf8.RuneError {
+		return s
+	}
+	return string(unicode.ToUpper(r)) + s[n:]
+}
 
 // The three pushes the landing page offers. These are AWS's own documented
 // example values (the access key id and secret access key of AWS's
@@ -35,6 +78,7 @@ type landingPage struct {
 	Repo      string
 	PublicURL string
 	Snippets  []snippet
+	Labels    []ruleLabel
 }
 
 // snippetSpecs are the static parts of the three snippets.
@@ -108,11 +152,12 @@ func (h *Handler) landing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var buf strings.Builder
-	page := landingPage{base: h.base("Try it"), Repo: repos[0], PublicURL: h.o.Config.Demo.PublicURL, Snippets: snips}
+	page := landingPage{base: h.base("Try it"), Repo: repos[0], PublicURL: h.o.Config.Demo.PublicURL, Snippets: snips, Labels: h.labels}
 	if err := h.tmpl.ExecuteTemplate(&buf, "landing.html", page); err != nil {
 		h.log.Error("demo landing page", "error", err)
 		h.message(w, http.StatusInternalServerError, "Error", "The page could not be rendered.", "/")
 		return
 	}
+	w.Header().Set("Content-Security-Policy", landingCSP)
 	h.send(w, http.StatusOK, []byte(buf.String()))
 }

@@ -1,7 +1,7 @@
 // Package web serves the public pages of demo mode: a landing page with
 // copy-paste pushes, the held pushes anyone may decide, and what has reached
-// the demo upstreams. It is server-rendered html/template with no JavaScript
-// anywhere, and it is mounted only on the public (git) listener in demo mode,
+// the demo upstreams. It is server-rendered html/template with JavaScript
+// only on the landing page (the live feed), and it is mounted only on the public (git) listener in demo mode,
 // through githttp.Server.Public. It registers exactly the routes below, so
 // /metrics, /healthz, /api/*, /dashboard/* and every token or session route
 // are plain 404s there.
@@ -36,8 +36,17 @@ var templateFS embed.FS
 //go:embed static/demo.css
 var demoCSS []byte
 
+//go:embed static/feed.js
+var feedJS []byte
+
+// landingCSP is the CSP of GET / alone: the live feed needs one same-origin
+// script and one same-origin EventSource, and Trusted Types so the script
+// cannot reach an HTML sink. Every other response keeps securityHeaders' CSP,
+// which has no script-src and no connect-src.
+const landingCSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; require-trusted-types-for 'script'"
+
 // securityHeaders go on every public response, errors included. The CSP has no
-// script source at all; the pages need none.
+// script source at all; only the landing page overrides it (landingCSP).
 //
 // Referrer-Policy is same-origin, not no-referrer: a browser submitting a form
 // under no-referrer sends "Origin: null" on the POST, so the Origin check of
@@ -107,6 +116,7 @@ type Handler struct {
 	csrf    csrfKey
 	limiter *decisionLimiter
 	admit   *admission
+	labels  []ruleLabel // static rule descriptions for the live feed, built once
 }
 
 // New builds the Handler. It fails on a missing or unusable option rather than
@@ -141,6 +151,7 @@ func New(o Options) (*Handler, error) {
 	if caps.FeedStreamsPerIP <= 0 {
 		caps.FeedStreamsPerIP = defaultFeedPerIP
 	}
+	h.labels = buildRuleLabels()
 	h.admit = newAdmission(caps.FeedMaxStreams, caps.FeedStreamsPerIP)
 	if h.o.FeedHeartbeat <= 0 {
 		h.o.FeedHeartbeat = defaultFeedHeartbeat
@@ -155,6 +166,7 @@ func New(o Options) (*Handler, error) {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /{$}", h.landing)
 	m.HandleFunc("GET /static/demo.css", h.css)
+	m.HandleFunc("GET /static/feed.js", h.feedScript)
 	m.HandleFunc("GET /demo/holds", h.holdsList)
 	m.HandleFunc("GET /demo/holds/{id}", h.holdShow)
 	m.HandleFunc("POST /demo/holds/{id}/approve", h.decide(true))
@@ -203,6 +215,12 @@ func (h *Handler) css(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(demoCSS)))
 	_, _ = w.Write(demoCSS)
+}
+
+func (h *Handler) feedScript(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(feedJS)))
+	_, _ = w.Write(feedJS)
 }
 
 // base is what the banner and layout of every page need.
