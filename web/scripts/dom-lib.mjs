@@ -42,9 +42,18 @@ export function need(tag, name) {
  * @param {boolean} [o.noScripts]   no <script> element at all, no "<script" or
  *        "javascript:" in any document body (default: only inline scripts are
  *        forbidden)
+ * @param {Object<string,{src:string}>} [o.allowedScripts] with noScripts: the
+ *        document paths that may carry exactly ONE script, and its src (a
+ *        same-origin path). Such a page must have exactly one <script> element,
+ *        in the DOM and in the raw HTML response, whose src resolves to that
+ *        path on the page's own origin, with empty text content, and still no
+ *        inline event handler attribute and no javascript: URL. Every other
+ *        document keeps "no script at all".
  */
 export async function createChecker(o) {
   const FORBIDDEN = o.forbidden
+  /** The one script a document path may carry, or null: none at all. */
+  const allowedScript = (pathname) => (o.noScripts && o.allowedScripts && o.allowedScripts[pathname]) || null
   const TOKEN = o.secretToken || ''
   const TOKEN_LABEL = o.tokenLabel || 'token'
 
@@ -79,6 +88,8 @@ export async function createChecker(o) {
       cspViolations: 0,
       requestsFailed: 0,
       checks: 0,
+      eventStreams: 0,
+      eventSourceMessages: 0,
     },
     selfTest: false,
     selfTestViolations: [],
@@ -144,6 +155,24 @@ export async function createChecker(o) {
   const page = await h.context.newPage()
   h.page = page
 
+  /**
+   * Checks every server-sent event the browser receives (the id, the event name
+   * and the data of each message, as Chromium parses them), the way response
+   * bodies are checked for ordinary requests. Playwright cannot read the body
+   * of a stream that is still open. Messages are kept in h.eventSource.
+   */
+  h.eventSource = []
+  h.watchEventSource = async () => {
+    const cdp = await h.context.newCDPSession(page)
+    await cdp.send('Network.enable')
+    cdp.on('Network.eventSourceMessageReceived', (m) => {
+      h.stats.eventSourceMessages++
+      h.eventSource.push({ id: m.eventId, event: m.eventName, data: m.data })
+      const where = h.cur
+      h.checkText(where, 'server-sent event (id, name, data)', [m.eventId, m.eventName, m.data].join('\n'))
+    })
+  }
+
   page.on('console', (msg) => {
     h.stats.consoleMessages++
     const text = msg.text()
@@ -185,6 +214,13 @@ export async function createChecker(o) {
     }
 
     if (resp.status() >= 300 && resp.status() < 400) return // redirects have no body
+    if (/^text\/event-stream/i.test(headers['content-type'] || '')) {
+      // A server-sent event stream has no end, so resp.body() would never
+      // settle while it is open. Its messages are checked as they arrive, from
+      // the browser's own parsing (see watchEventSource).
+      h.stats.eventStreams++
+      return
+    }
     let buf
     try {
       buf = await resp.body()
@@ -198,17 +234,36 @@ export async function createChecker(o) {
     h.checkText(where, `response body (latin1) of ${url.pathname}`, buf.toString('latin1'))
     if (o.noScripts && isDoc) {
       const src = buf.toString('utf8')
-      if (/<script/i.test(src)) h.fail(where, `HTML response ${url.pathname} contains a <script tag`)
+      const allow = allowedScript(url.pathname)
+      if (!allow) {
+        if (/<script/i.test(src)) h.fail(where, `HTML response ${url.pathname} contains a <script tag`)
+      } else {
+        // Exactly one script element: <script src="..." [defer]></script>, empty.
+        const opens = src.match(/<script\b/gi) || []
+        const whole = [...src.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)]
+        if (opens.length !== 1 || whole.length !== 1) {
+          h.fail(where, `HTML response ${url.pathname} has ${opens.length} <script tag(s), want exactly one`)
+        } else {
+          const [, attrs, text] = whole[0]
+          const m = /\bsrc\s*=\s*"([^"]*)"/i.exec(attrs)
+          if (!m || m[1] !== allow.src) h.fail(where, `the <script> of ${url.pathname} has src ${m ? m[1] : '(none)'}, want ${allow.src}`)
+          if (text !== '') h.fail(where, `the <script> of ${url.pathname} is not empty (inline code)`)
+        }
+        if (/<[a-z][^>]*\son[a-z]+\s*=/i.test(src)) h.fail(where, `HTML response ${url.pathname} has an inline event handler attribute`)
+      }
       if (/javascript:/i.test(src)) h.fail(where, `HTML response ${url.pathname} contains a javascript: URL`)
     }
   }
 
-  h.settle = async () => {
+  h.settle = async ({ idle = true } = {}) => {
     await page.waitForLoadState('load')
-    try {
-      await page.waitForLoadState('networkidle', { timeout: 5000 })
-    } catch {
-      /* a slow idle is not a failure; the data waits are explicit */
+    // idle: false for a page with an open event stream, which never goes idle.
+    if (idle) {
+      try {
+        await page.waitForLoadState('networkidle', { timeout: 5000 })
+      } catch {
+        /* a slow idle is not a failure; the data waits are explicit */
+      }
     }
     await Promise.allSettled(h.pending.splice(0))
   }
@@ -231,15 +286,23 @@ export async function createChecker(o) {
   }
 
   /** Everything that must hold on every page, after its data has rendered. */
-  h.checkPage = async (name, { ignoreFormValues = false, structure = true } = {}) => {
+  h.checkPage = async (name, { ignoreFormValues = false, structure = true, idle = true } = {}) => {
     h.cur = name
-    await h.settle()
+    await h.settle({ idle })
     const html = await page.content()
     const innerText = await page.evaluate(() => document.body.innerText)
+    const allow = allowedScript(new URL(page.url()).pathname)
     const dom = await page.evaluate((anyScript) => ({
       title: document.title,
       forms: [...document.querySelectorAll('input,textarea,select')].map((e) => e.value || ''),
       scripts: document.querySelectorAll(anyScript ? 'script' : 'script:not([src])').length,
+      scriptInfo: [...document.querySelectorAll('script')].map((e) => ({
+        src: e.getAttribute('src'),
+        resolved: e.src ? { origin: new URL(e.src).origin, path: new URL(e.src).pathname + new URL(e.src).search } : null,
+        text: e.textContent,
+        attrs: [...e.attributes].map((a) => a.name),
+      })),
+      origin: location.origin,
       styleElements: document.querySelectorAll('style').length,
       styleAttrs: document.querySelectorAll('[style]').length,
       handlers: [...document.querySelectorAll('*')].flatMap((e) => [...e.attributes].filter((a) => /^on/i.test(a.name)).map((a) => a.name)),
@@ -252,7 +315,20 @@ export async function createChecker(o) {
     if (!ignoreFormValues) h.checkText(name, 'form control values', dom.forms.join('\n'))
 
     const what = o.noScripts ? '<script> element(s) (the page must have no script at all)' : 'inline <script> element(s) in the DOM'
-    if (structure && dom.scripts) h.fail(name, `${dom.scripts} ${what}`)
+    if (structure && allow) {
+      // One script, same origin, no inline code (see o.allowedScripts).
+      const si = dom.scriptInfo
+      if (si.length !== 1) h.fail(name, `${si.length} <script> element(s), want exactly one (${allow.src})`)
+      else {
+        const [sc] = si
+        if (sc.src !== allow.src || !sc.resolved || sc.resolved.origin !== dom.origin || sc.resolved.path !== allow.src) {
+          h.fail(name, `the <script> has src ${sc.src} (resolves to ${sc.resolved ? sc.resolved.origin + sc.resolved.path : 'nothing'}), want same-origin ${allow.src}`)
+        }
+        if (sc.text !== '') h.fail(name, 'the <script> element has inline text content')
+        const extra = sc.attrs.filter((a) => a !== 'src' && a !== 'defer')
+        if (extra.length) h.fail(name, `the <script> has unexpected attribute(s): ${extra.join(', ')}`)
+      }
+    } else if (structure && dom.scripts) h.fail(name, `${dom.scripts} ${what}`)
     if (structure && dom.styleElements) h.fail(name, `${dom.styleElements} <style> element(s) in the DOM`)
     if (structure && dom.styleAttrs) h.fail(name, `${dom.styleAttrs} element(s) with a style= attribute`)
     if (structure && dom.handlers.length) h.fail(name, `inline event handler attribute(s): ${[...new Set(dom.handlers)].join(', ')}`)

@@ -8,11 +8,25 @@
 //     network response (URL, headers, body) or in any console message;
 //   - the Content Security Policy is sent with EVERY document response (errors
 //     and redirects too) and nothing violates it;
-//   - there is no script at all: no <script> element in the DOM or in any
-//     document body, no inline event handler attribute, no javascript: URL;
+//   - there is no script anywhere, except ONE on the landing page "/": the
+//     live feed's same-origin /static/feed.js. "/" must have exactly one
+//     <script> element (in the DOM and in the raw HTML response) whose src
+//     resolves to that file on the page's own origin and whose text is empty;
+//     every other page has no <script> at all. No page has an inline event
+//     handler attribute or a javascript: URL. (This is a requirement change,
+//     not a weaker test: the user asked for a live feed with EventSource.);
 //   - the landing page DOES show AWS's two documented example values (they are
 //     meant to be there, so they are not forbidden strings), and nothing that
 //     was blocked is shown anywhere.
+//
+// With the feed: the landing page is opened and kept open while the Go test
+// pushes (see SYNC_DIR), and the script waits for the feed list to show the new
+// items (classes feed-held and feed-released, the verdict words, a <time>), for
+// the list to stay at 20 items after many events, and, after `gateway demo
+// reset` run by the Go test, for the cleared list and "The demo was just
+// reset." Every server-sent event the browser receives is checked for the
+// forbidden strings too (Playwright cannot read the body of an open stream, so
+// the messages come from Chromium's own parsing, over CDP).
 //
 // It visits /, /demo/holds, every /demo/holds/{id} and /demo/upstream; types a
 // note holding a secret into the approve form (refused, masked excerpt shown,
@@ -39,13 +53,21 @@
 //     approve         {id, ref, subjectMasked}: approved with a clean note;
 //                     ref must then be on /demo/upstream with subjectMasked
 //     reject          {id, ref}: rejected; ref must never be on /demo/upstream
+//     feed            {initial, classes, heldRule, bulk}: the landing page's
+//                     feed must replay `initial` items with these verdict
+//                     classes ({held: n, ...}); the Go test then pushes one
+//                     held push (rule heldRule) and one clean push, then
+//                     `bulk` clean pushes
+//   SYNC_DIR          a directory shared with the Go test: the script writes
+//                     ready-<step> and waits for <step>-done (see feedPhase)
 //   PW_CHROMIUM_PATH  optional: a Chromium binary to launch
 //
 // Output: a JSON summary on stdout. Exit 0 on success. On any failure exit 1
 // with lines on stderr naming the page and the forbidden string's INDEX in
 // SECRETS_FILE; the secret itself is never printed.
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createChecker, need as needVar } from './dom-lib.mjs'
 
 const need = (name) => needVar('dom-public-demo', name)
@@ -57,6 +79,7 @@ const die = (msg) => {
 const BASE = need('PUBLIC_URL').replace(/\/+$/, '')
 const FORBIDDEN = JSON.parse(readFileSync(need('SECRETS_FILE'), 'utf8'))
 const EXPECT = JSON.parse(readFileSync(need('EXPECT_FILE'), 'utf8'))
+const SYNC_DIR = need('SYNC_DIR')
 const CHROMIUM = process.env.PW_CHROMIUM_PATH || ''
 
 if (!Array.isArray(FORBIDDEN) || FORBIDDEN.length === 0 || FORBIDDEN.some((s) => typeof s !== 'string' || s === '')) {
@@ -69,6 +92,8 @@ for (const k of ['approve', 'reject']) if (!EXPECT[k] || !EXPECT[k].id || !EXPEC
 if (!EXPECT.approve.subjectMasked) die('EXPECT_FILE.approve.subjectMasked is required')
 if (!EXPECT.noteHold) die('EXPECT_FILE.noteHold is required')
 if (!Array.isArray(EXPECT.landing) || EXPECT.landing.length === 0) die('EXPECT_FILE.landing is required')
+const FEED = EXPECT.feed
+if (!FEED || !(FEED.initial > 0) || !FEED.classes || !FEED.heldRule || !(FEED.bulk >= 10)) die('EXPECT_FILE.feed needs initial, classes, heldRule and bulk >= 10')
 const ABSENT = Array.isArray(EXPECT.absent) ? EXPECT.absent : []
 const VISIBLE = Array.isArray(EXPECT.visible) ? EXPECT.visible : []
 for (const s of EXPECT.landing) if (FORBIDDEN.some((f) => s.includes(f) || f.includes(s))) die('a landing string overlaps a forbidden string')
@@ -80,8 +105,11 @@ const h = await createChecker({
   cspNeedles: ["default-src 'none'", "style-src 'self'", "form-action 'self'"],
   cspEveryDocument: true,
   noScripts: true,
+  // The one exception to "no script at all": the live feed on the landing page.
+  allowedScripts: { '/': { src: '/static/feed.js' } },
 })
 const { page, context, browser, failures, stats, fail, checkText, checkPage } = h
+await h.watchEventSource()
 
 const texts = {} // page name -> innerText, for the end-of-run assertions
 let selfTestResult = null
@@ -91,11 +119,12 @@ let cookies = []
 async function visit(name, path) {
   h.cur = name
   await page.goto(BASE + path, { waitUntil: 'load' })
-  return look(name)
+  return look(name, path === '/')
 }
 
-async function look(name) {
-  const text = await checkPage(name)
+// onLanding: the page has an open event stream and never goes network-idle.
+async function look(name, onLanding = false) {
+  const text = await checkPage(name, { idle: !onLanding })
   texts[name] = text
   const html = await page.content()
   for (const a of ABSENT) {
@@ -115,6 +144,139 @@ async function decide(name, id, which, note) {
   h.cur = name
   await page.locator(`button.${which}`).click()
   await page.waitForLoadState('load')
+}
+
+// ---- the live feed -------------------------------------------------------------------
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/** Polls fn until it returns a truthy value; fails (and throws) at the deadline. */
+async function until(what, fn, ms = 20000) {
+  const end = Date.now() + ms
+  for (;;) {
+    const v = await fn()
+    if (v) return v
+    if (Date.now() > end) {
+      fail(h.cur, `timed out after ${ms} ms waiting for ${what}`)
+      throw new Error(`timeout: ${what}`)
+    }
+    await sleep(100)
+  }
+}
+
+/** Hands a step to the Go test and waits for it to say it is done. */
+async function handOff(step) {
+  writeFileSync(join(SYNC_DIR, `ready-${step}`), '')
+  await until(`the Go test to finish "${step}"`, () => existsSync(join(SYNC_DIR, `${step}-done`)), 90000)
+}
+
+const feedItems = () =>
+  page.evaluate(() =>
+    [...document.querySelectorAll('#feed > li.feed-item')].map((li) => {
+      const t = li.querySelector('time')
+      return {
+        cls: li.className,
+        text: (li.querySelector('.feed-text') || {}).textContent || '',
+        time: t ? { datetime: t.getAttribute('datetime'), text: t.textContent } : null,
+      }
+    }),
+  )
+const feedNote = () => page.evaluate(() => document.getElementById('feed-note').textContent)
+const hasClass = (it, c) => it.cls.split(/\s+/).includes(c)
+
+async function feedPhase() {
+  // The landing page, with the feed replayed from the 10 events so far.
+  h.cur = 'landing (feed)'
+  await page.goto(BASE + '/', { waitUntil: 'load' })
+  await until('the feed to say Live', async () => (await page.locator('#feed-conn').innerText()) === 'Live')
+  const initial = await until(`${FEED.initial} replayed feed items`, async () => {
+    const its = await feedItems()
+    return its.length >= FEED.initial ? its : null
+  })
+  if (initial.length !== FEED.initial) fail(h.cur, `the feed replayed ${initial.length} items, want ${FEED.initial}`)
+  for (const [c, n] of Object.entries(FEED.classes)) {
+    const got = initial.filter((it) => hasClass(it, `feed-${c}`)).length
+    if (got !== n) fail(h.cur, `the feed shows ${got} feed-${c} items, want ${n}`)
+  }
+  for (const it of initial) {
+    if (!it.time || Number.isNaN(Date.parse(it.time.datetime))) fail(h.cur, `a feed item has no valid <time>: ${JSON.stringify(it.time)}`)
+  }
+  // Every check of every page, now with the feed populated and the script running.
+  await look('landing (feed populated)', true)
+
+  // A held push and a clean push appear, newest first, while the page is open.
+  h.cur = 'feed update'
+  await handOff('push')
+  const two = await until('a released and a held item at the top of the feed', async () => {
+    const its = await feedItems()
+    return its.length === Math.min(20, FEED.initial + 2) && hasClass(its[0], 'feed-released') && hasClass(its[1], 'feed-held') ? its : null
+  })
+  const label = await page.evaluate((rule) => {
+    const dts = [...document.querySelectorAll('#rule-labels dt')]
+    const dt = dts.find((d) => d.textContent === rule)
+    return dt && dt.nextElementSibling ? dt.nextElementSibling.textContent : null
+  }, FEED.heldRule)
+  if (!label) fail(h.cur, `the landing page has no label for rule ${FEED.heldRule}`)
+  if (!two[0].text.includes('released')) fail(h.cur, `the released item reads "${two[0].text}"`)
+  if (label && two[1].text !== `${label} · held for review`) fail(h.cur, `the held item reads "${two[1].text}", want "${label} · held for review"`)
+  for (const it of two.slice(0, 2)) {
+    const age = it.time ? Date.now() - Date.parse(it.time.datetime) : NaN
+    if (!(age >= -60000 && age < 120000)) fail(h.cur, `a new item's <time> is ${JSON.stringify(it.time)}`)
+    if (!it.time || !/^(just now|\d+s ago)$/.test(it.time.text)) fail(h.cur, `a new item's <time> text is ${JSON.stringify(it.time)}`)
+  }
+  await look('landing (after a push)', true)
+
+  // Many events: the list never grows past 20 items.
+  h.cur = 'feed cap'
+  await page.evaluate(() => {
+    window.__feedAdded = 0
+    window.__feedMax = 0
+    const list = document.getElementById('feed')
+    new MutationObserver((ms) => {
+      for (const m of ms) window.__feedAdded += m.addedNodes.length
+      window.__feedMax = Math.max(window.__feedMax, list.children.length)
+    }).observe(list, { childList: true })
+  })
+  const before = (await feedItems()).length
+  await handOff('bulk')
+  await until(`${FEED.bulk} more items added`, () => page.evaluate((n) => window.__feedAdded >= n, FEED.bulk))
+  const capped = await feedItems()
+  const max = await page.evaluate(() => window.__feedMax)
+  if (capped.length !== Math.min(20, before + FEED.bulk)) fail(h.cur, `the feed has ${capped.length} items, want ${Math.min(20, before + FEED.bulk)}`)
+  if (capped.length > 20 || max > 20) fail(h.cur, `the feed grew to ${Math.max(capped.length, max)} items, the cap is 20`)
+  if (before + FEED.bulk <= 20) fail(h.cur, 'the test never pushed past the cap of 20 items')
+  await look('landing (feed at its cap)', true)
+
+  // Reset: the list is cleared and says why.
+  h.cur = 'feed reset'
+  await handOff('reset')
+  await until('the feed to be cleared', async () => (await feedItems()).length === 0)
+  await until('the reset notice', async () => (await feedNote()) === 'The demo was just reset.')
+  if (!(await page.locator('#feed li.feed-empty').count())) fail(h.cur, 'the cleared feed does not show its empty line')
+  await look('landing (after reset)', true)
+
+  // And the stream keeps working: a push after the reset shows up.
+  h.cur = 'feed after reset'
+  await handOff('post')
+  const post = await until('one released item after the reset', async () => {
+    const its = await feedItems()
+    return its.length === 1 && hasClass(its[0], 'feed-released') ? its : null
+  })
+  if ((await feedNote()) !== '') fail(h.cur, `the reset notice is still shown after a new event: "${await feedNote()}"`)
+  if (!post[0].time) fail(h.cur, 'the new item has no <time>')
+  await look('landing (after reset and a push)', true)
+
+  // What the browser itself received over the stream.
+  const msgs = h.eventSource
+  const resets = msgs.filter((m) => m.event === 'reset')
+  const want = FEED.initial + 2 + FEED.bulk + 1
+  if (msgs.filter((m) => m.event !== 'reset').length < want) fail(h.cur, `the browser received ${msgs.length} stream messages, want at least ${want} events`)
+  if (resets.length < 1 || resets.some((m) => m.data !== '{}')) fail(h.cur, 'the browser did not receive a reset event with data {}')
+  if (stats.eventStreams < 1) fail(h.cur, 'no text/event-stream response was seen')
+
+  // Leave the landing page: the self-test below injects a script, which the
+  // landing page's Trusted Types policy would refuse before the CSP got a say.
+  await visit('holds list (after reset)', '/demo/holds')
 }
 
 try {
@@ -178,6 +340,10 @@ try {
   await visit('holds list (after decisions)', '/demo/holds')
   for (const [i, id] of IDS.entries()) await visit(`hold ${i + 1} detail (after decisions)`, holdPath(id))
 
+  // 6b. The live feed: the landing page stays open while the Go test pushes,
+  // then resets the demo.
+  await feedPhase()
+
   // 7. The visible excerpts really are on screen: not passing by showing nothing.
   const shown = Object.entries(texts).filter(([n]) => n.startsWith('hold ')).map(([, t]) => t).join('\n')
   for (const [i, v] of VISIBLE.entries()) if (!shown.includes(v)) fail('hold pages', `expected masked excerpt #${i} is not shown on any hold page`)
@@ -219,6 +385,8 @@ const summary = {
   consoleMessages: stats.consoleMessages,
   cspViolations: stats.cspViolations,
   cspSelfTest: selfTestResult,
+  eventStreams: stats.eventStreams,
+  eventSourceMessages: stats.eventSourceMessages,
   textChecks: stats.checks,
   cookies: cookies.map((c) => ({ name: c.name, httpOnly: c.httpOnly, sameSite: c.sameSite, secure: c.secure })),
   failures,

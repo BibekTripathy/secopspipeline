@@ -730,3 +730,14 @@ was changed.
   `/` to "exactly one script, src=/static/feed.js, no inline script, no inline
   handlers, no javascript: URLs" and keeps "no script at all" for every other
   public page. No other check was changed or loosened.
+
+## TestDemoFeedRedactionEndToEnd (test/e2e/demo_feed_e2e_test.go), first run
+
+- Error: `only 89 feed-reported audit rows, want at least 90`.
+- Suspected cause: a bug in the new test, not in the feed. The loop that
+  cross-checks each corpus push against its audit row stopped with `break`
+  after the 88th row, so the two decision rows (approved, rejected) were never
+  counted. The stream and the audit log agreed (90 events for 90 rows) and the
+  type sequence assertion had already passed.
+- Fix: none to the implementation. The loop now `continue`s past the decision
+  rows so every feed-reported row is counted. No assertion was weakened.
