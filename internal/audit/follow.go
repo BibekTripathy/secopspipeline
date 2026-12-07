@@ -9,6 +9,13 @@ import (
 	"os"
 )
 
+// Sentinels for the two breaks a demo reset produces, so callers can tell them
+// from corruption with errors.Is.
+var (
+	ErrLogShrank   = errors.New("audit log shrank")
+	ErrLogReplaced = errors.New("audit log was replaced")
+)
+
 // Follower reads a log incrementally: each Next reads only the bytes appended
 // since the previous call, verifying that they continue the hash chain.
 //
@@ -75,10 +82,10 @@ func (f *Follower) Next(visit func(seq int, e Entry)) (int, error) {
 	if f.id == nil {
 		f.id = st
 	} else if !os.SameFile(f.id, st) {
-		return f.fail(errors.New("audit log was replaced (different file)"))
+		return f.fail(fmt.Errorf("%w (different file)", ErrLogReplaced))
 	}
 	if snap.Size < f.offset {
-		return f.fail(fmt.Errorf("audit log shrank: size %d is below read offset %d", snap.Size, f.offset))
+		return f.fail(fmt.Errorf("%w: size %d is below read offset %d", ErrLogShrank, snap.Size, f.offset))
 	}
 
 	// Re-read the last consumed entry: a rewrite in place shows up even when

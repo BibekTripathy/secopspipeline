@@ -3,12 +3,15 @@ package audit
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type followSeen struct {
@@ -310,5 +313,48 @@ func TestFollowerConcurrentAppends(t *testing.T) {
 		if s.seq != i+1 {
 			t.Fatalf("seq[%d]=%d", i, s.seq)
 		}
+	}
+}
+
+func TestFollowerSentinelErrors(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.jsonl")
+	l, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := l.Append(Entry{Time: time.Now().UTC(), PushID: "p", Verdict: "release"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.Close()
+
+	f := NewFollower(path)
+	if _, err := f.Next(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Next(nil); !errors.Is(err, ErrLogShrank) {
+		t.Fatalf("shrink: %v", err)
+	}
+
+	l2, err := Open(path + "2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2.Append(Entry{Time: time.Now().UTC(), PushID: "p", Verdict: "release"})
+	l2.Close()
+	f = NewFollower(path + "2")
+	if _, err := f.Next(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+"2"); err != nil { // a different file takes the name
+		t.Fatal(err)
+	}
+	if _, err := f.Next(nil); !errors.Is(err, ErrLogReplaced) || !strings.HasSuffix(err.Error(), "(different file)") {
+		t.Fatalf("replace: %v", err)
 	}
 }

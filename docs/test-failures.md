@@ -697,3 +697,20 @@ was changed.
   `go test -race -count=1 ./internal/demo/...` passes. The load-only failure
   was not reproduced here. The log line is now written before the sessions are
   ended, so the test's log check holds whenever the 401 is seen.
+
+## TestGuardDropsEvent, TestDemoResetThenResetCallback, TestTamperingStopsTheFeedUntilReset, TestResetViaWatcherCallback (internal/demo/feed/feed_test.go), first run
+
+- Error: each failed on its first receive from the subscription, with an
+  event from the old chain where the test expected something else, for example
+  `unexpected message abcdef01.1 {"type":"blocked",...}` (tamper test),
+  `got {ID:abcdef01.1 ...}, want reset` (reset tests) and `ids = []` (guard
+  test).
+- Suspected cause: a bug in the tests, not in the feed. They subscribed before
+  the poller had published the entries already in the log, so those events
+  arrived as live messages on the subscription (the replay was empty), ahead of
+  the message the test was waiting for. The feed delivered each event exactly
+  once, in order, as designed.
+- Fix: none to the implementation. The tests now wait until the ring holds the
+  existing events and subscribe after that, so the events already published
+  are replayed and the first live message is the one under test. No assertion
+  was weakened.
