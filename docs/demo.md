@@ -1,6 +1,6 @@
 # The public demo
 
-A "try to leak a secret" site: <https://gateway.bibektripathy.com>. This is
+A "try to leak a secret" site: <https://secopspipeline.bibektripathy.com>. This is
 the runbook for running it. It is a separate gateway instance, with its own
 container, volume and config, in [`deploy/demo/`](../deploy/demo/).
 
@@ -225,7 +225,7 @@ last id is still in the ring.
 
 **This has not been checked through the real tunnel.** The demo is not live
 yet (see [`ROADMAP.md`](ROADMAP.md)), and nothing in this repository can reach
-`gateway.bibektripathy.com`. What follows is a list of checks for the operator,
+`secopspipeline.bibektripathy.com`. What follows is a list of checks for the operator,
 not a record of a test.
 
 The gateway sends what an event stream needs: `Content-Type:
@@ -236,7 +236,7 @@ passes the stream through as written is what the checks below establish.
 1. **Headers and first bytes.**
 
    ```sh
-   curl -N -H 'Accept: text/event-stream' https://gateway.bibektripathy.com/demo/events
+   curl -N -H 'Accept: text/event-stream' https://secopspipeline.bibektripathy.com/demo/events
    ```
 
    It should print `retry: 5000` at once. Then push from another terminal,
@@ -261,7 +261,7 @@ passes the stream through as written is what the checks below establish.
    that rule, since the gateway caps streams itself:
 
    ```text
-   (http.host eq "gateway.bibektripathy.com" and not http.request.uri.path eq "/demo/events")
+   (http.host eq "secopspipeline.bibektripathy.com" and not http.request.uri.path eq "/demo/events")
    ```
 
    or keep the rule and check the firewall events log for blocks on
@@ -541,22 +541,29 @@ the reset, and a reason not to run it next to anything you care about.
 
 ## Bring-up with Dockge
 
-1. Copy or link [`deploy/demo/`](../deploy/demo/) into Dockge's stacks
-   directory as `gateway-demo/` (or point Dockge at it). The compose file
-   builds from the repository root (`context: ../..`), so keep the directory
-   inside a checkout of this repository, or switch to the commented `image:`
-   line once an image with demo mode is published (images appear on a `v*` tag
-   or a push to `main`, see [Tags](operations.md#tags)).
-2. Set `CLOUDFLARED_NETWORK` to the name of the docker network cloudflared is
+1. In Dockge, create a stack named `gateway-demo`. Dockge copies a stack into
+   its own directory (`/opt/stacks/gateway-demo/`), so a relative build
+   context such as `../..` cannot work there. The compose file therefore runs
+   the published image (`ghcr.io/bibektripathy/secopspipeline:0.3.0`) and
+   has its `build:` block commented out.
+2. Put `compose.yaml`, `gateway.yaml` and `policy.yaml` from
+   [`deploy/demo/`](../deploy/demo/) into `/opt/stacks/gateway-demo/` (paste
+   them into Dockge's editor, or copy the files). For a stricter pin, replace
+   the tag with the image digest (`image: ghcr.io/bibektripathy/secopspipeline@sha256:...`),
+   which cannot be moved by re-tagging. Images appear on a `v*` tag or a push
+   to `main`, see [Tags](operations.md#tags).
+3. Set `CLOUDFLARED_NETWORK` to the name of the docker network cloudflared is
    attached to (the stack's `.env` in Dockge). The default is `cloudflared`.
    The network must already exist: it is declared `external`.
-3. Edit `gateway.yaml`: replace the placeholder `server.trusted_proxies`
+4. Edit `gateway.yaml`: replace the placeholder `server.trusted_proxies`
    ([how](#trusted_proxies-and-the-shared-network)).
-4. Deploy. The first start creates the bare upstream at
+5. Deploy. The first start creates the bare upstream at
    `/data/upstream/playground.git` inside the `gateway-demo-data` volume.
-5. Route the hostname ([next section](#routing-cloudflared)).
+6. Route the hostname ([next section](#routing-cloudflared)).
 
-Without Dockge: `CLOUDFLARED_NETWORK=<net> docker compose -f deploy/demo/compose.yaml up -d --build`.
+Without Dockge, from a checkout of this repository (this builds the image
+locally; uncomment the `build:` block in the compose file first):
+`CLOUDFLARED_NETWORK=<net> docker compose -f deploy/demo/compose.yaml up -d --build`.
 
 Check it: `docker ps` shows `gateway-demo` as `healthy` (the healthcheck is
 the container calling its own loopback `/healthz`), and
@@ -574,7 +581,7 @@ could not reach it even by mistake.
 
 ```yaml
 ingress:
-  - hostname: gateway.bibektripathy.com
+  - hostname: secopspipeline.bibektripathy.com
     service: http://gateway-demo:8080
   # ...your other hostnames...
 
@@ -586,19 +593,31 @@ ingress:
 network, where container names are DNS names. Restart cloudflared after
 editing.
 
+A locally-managed tunnel does not create the DNS record by itself. Create it
+once:
+
+```sh
+cloudflared tunnel route dns <tunnel> secopspipeline.bibektripathy.com
+```
+
+(The dashboard path below creates it automatically.)
+
 **Tunnel managed from the dashboard (token):** Zero Trust, Networks, Tunnels,
 pick the tunnel, Public hostname (the menu names move around), add:
 
 | Field | Value |
 |---|---|
-| Subdomain / Domain | `gateway` / `bibektripathy.com` |
+| Subdomain / Domain | `secopspipeline` / `bibektripathy.com` |
 | Path | *(empty)* |
 | Type | `HTTP` |
 | URL | `gateway-demo:8080` |
 
-The dashboard also creates the DNS record. Check it from outside:
-`https://gateway.bibektripathy.com/` loads the landing page and
-`https://gateway.bibektripathy.com/metrics` is a 404.
+The dashboard also creates the DNS record. In the same dashboard, turn on
+Always Use HTTPS, and check that Bot Fight Mode and Browser Integrity Check do
+not challenge git's user agent (test with a real `git push`, not only a
+browser). Check it from outside:
+`https://secopspipeline.bibektripathy.com/` loads the landing page and
+`https://secopspipeline.bibektripathy.com/metrics` is a 404.
 
 ---
 
@@ -611,7 +630,7 @@ rule.
 
 | Field | Suggested value |
 |---|---|
-| Expression | `(http.host eq "gateway.bibektripathy.com")` |
+| Expression | `(http.host eq "secopspipeline.bibektripathy.com" and not http.request.uri.path eq "/demo/events")` |
 | Characteristics | IP |
 | Requests / period | 20 requests per 10 seconds |
 | Action | Block |
@@ -620,7 +639,7 @@ rule.
 A git push is several requests (an `info/refs` GET and a `git-receive-pack`
 POST, plus a probe), and the landing page loads its CSS, so leave room. If
 your plan allows a second rule, a stricter one for pushes can use
-`(http.host eq "gateway.bibektripathy.com" and http.request.method eq "POST")`
+`(http.host eq "secopspipeline.bibektripathy.com" and http.request.method eq "POST")`
 with a lower threshold.
 
 Limits to expect (as of writing; check the current Cloudflare docs): the free
@@ -848,12 +867,14 @@ push, so they reach the terminal as `remote:` lines.
 
 ## Upgrading and tearing down
 
-Upgrade: pull the repository, then `docker compose up -d --build` in the
-stack (or change the image tag). The volume survives, and the demo state is
+Upgrade: bump the image tag (or digest) in the stack's `compose.yaml` and
+redeploy (in Dockge: edit the stack, then Update/Deploy). If you build from a
+checkout instead, pull the repository and run `docker compose up -d --build`
+in the stack. The volume survives, and the demo state is
 disposable anyway, so there is no migration step beyond what the gateway does
 itself ([Upgrading](operations.md#upgrading)).
 
-Stopping (`down`, `stop`, or the recreate in `up -d --build`) sends SIGTERM. The
+Stopping (`down`, `stop`, or a recreate on redeploy) sends SIGTERM. The
 gateway logs `shutting down; waiting for in-flight pushes` and gives pushes
 already being scanned up to `server.shutdown_timeout` (30s) to finish; the
 compose file sets `stop_grace_period: 45s` so Docker does not kill it first.

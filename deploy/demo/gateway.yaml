@@ -17,7 +17,7 @@ hold_expiry: 6h
 
 demo:
   enabled: true
-  public_url: https://gateway.bibektripathy.com
+  public_url: https://secopspipeline.bibektripathy.com
   reset_interval: 6h          # wipes on UTC 00/06/12/18
   reset_wait: 10m             # how long a reset waits for pushes in flight
   caps:                       # the defaults, written out
@@ -58,6 +58,8 @@ scan:
   timeout: 60s
   max_push_bytes: 5242880     # equal to demo.caps.max_push_bytes
   iac: true
+  dependencies:
+    enabled: false            # visitors' package names must not be sent to OSV
   # Visitors' secrets must never leave the machine. Demo mode refuses to
   # start if any of these is true.
   verify:
