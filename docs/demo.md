@@ -223,10 +223,9 @@ last id is still in the ring.
 
 ### SSE through Cloudflare Tunnel
 
-**The event stream has not yet been checked through the real tunnel.** The
-demo is live and a rejected push through the tunnel has been confirmed, but
-the live feed has not been watched end to end there. What follows is a list of
-checks for the operator, not a record of a test.
+The live feed has been checked through the real tunnel (December 2026, v0.3.0):
+a push from another terminal shows up in the stream as it happens (check 1
+below). Run the checks again after changing anything on the Cloudflare side.
 
 The gateway sends what an event stream needs: `Content-Type:
 text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`, a
