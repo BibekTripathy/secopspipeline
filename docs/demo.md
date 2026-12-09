@@ -223,10 +223,10 @@ last id is still in the ring.
 
 ### SSE through Cloudflare Tunnel
 
-**This has not been checked through the real tunnel.** The demo is not live
-yet (see [`ROADMAP.md`](ROADMAP.md)), and nothing in this repository can reach
-`secopspipeline.bibektripathy.com`. What follows is a list of checks for the operator,
-not a record of a test.
+**The event stream has not yet been checked through the real tunnel.** The
+demo is live and a rejected push through the tunnel has been confirmed, but
+the live feed has not been watched end to end there. What follows is a list of
+checks for the operator, not a record of a test.
 
 The gateway sends what an event stream needs: `Content-Type:
 text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`, a

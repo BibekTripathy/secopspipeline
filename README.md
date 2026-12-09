@@ -11,8 +11,8 @@ skip.
 [![ci](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/ci.yml)
 [![release](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/release.yml/badge.svg)](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/release.yml)
 
-**Live demo:** <https://secopspipeline.bibektripathy.com> (not live yet). Anyone will
-be able to push an example secret to it without a token; see
+**Live demo:** <https://secopspipeline.bibektripathy.com>. Anyone can push an
+example secret to it without a token and watch the gateway reject it; see
 [the demo guide](docs/demo.md).
 
 ---
@@ -270,7 +270,7 @@ including an end-to-end suite that drives a real `git push`.
 | Prometheus metrics, health endpoints | working |
 | Container image, CI/CD | working |
 | Credential verification | working (GitHub, Slack, AWS; off by default) |
-| Public demo mode (anonymous pushes to `try/*`, scheduled reset) | working; the hosted instance is not live yet |
+| Public demo mode (anonymous pushes to `try/*`, scheduled reset) | working; live at secopspipeline.bibektripathy.com |
 | SAST, Sigstore/gitsign | not started |
 
 Known gaps are listed plainly in [the roadmap](docs/ROADMAP.md#honest-gaps).
