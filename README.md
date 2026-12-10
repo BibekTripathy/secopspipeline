@@ -272,8 +272,9 @@ file, and ten regexes run against every line.
 
 ## Status
 
-The current release is **v0.3.0**. v0.2.0 added the reviewer web dashboard and
-credential verification for GitHub, Slack and AWS (off by default). v0.3.0 adds:
+The current release is **v0.3.1**. v0.2.0 added the reviewer web dashboard and
+credential verification for GitHub, Slack and AWS (off by default). v0.3.0
+added:
 
 - dashboard improvements: the overview is counted from the audit log, and a
   held push can be expired from the dashboard or the CLI;
@@ -286,7 +287,12 @@ credential verification for GitHub, Slack and AWS (off by default). v0.3.0 adds:
 - an Aho-Corasick prefilter, so the secrets scanner checks each line against
   one automaton before it runs any regex.
 
-The MVP is complete and tested: 907 test functions across 31 packages,
+v0.3.1 fixes the public demo behind Cloudflare: its pages now send
+`Cache-Control: no-transform`, so Cloudflare's email obfuscation no longer
+breaks the landing page's copy-paste commands. It also makes two test
+packages ignore the developer's own git config.
+
+The MVP is complete and tested: 911 test functions across 31 packages,
 including an end-to-end suite that drives a real `git push`.
 
 <!-- counted with: grep -rhE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | wc -l  and  grep -rlE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | xargs -n1 dirname | sort -u | wc -l  (top-level Test functions, TestMain excluded; packages containing at least one) -->

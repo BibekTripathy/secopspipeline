@@ -548,7 +548,7 @@ the reset, and a reason not to run it next to anything you care about.
 1. In Dockge, create a stack named `gateway-demo`. Dockge copies a stack into
    its own directory (`/opt/stacks/gateway-demo/`), so a relative build
    context such as `../..` cannot work there. The compose file therefore runs
-   the published image (`ghcr.io/bibektripathy/secopspipeline:0.3.0`) and
+   the published image (`ghcr.io/bibektripathy/secopspipeline:0.3.1`) and
    has its `build:` block commented out.
 2. Put `compose.yaml`, `gateway.yaml` and `policy.yaml` from
    [`deploy/demo/`](../deploy/demo/) into `/opt/stacks/gateway-demo/` (paste

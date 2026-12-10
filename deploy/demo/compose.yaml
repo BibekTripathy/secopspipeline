@@ -21,7 +21,7 @@ services:
     # stacks folder. Pin a version tag rather than `latest`. Pinning by digest
     # (image: ghcr.io/bibektripathy/secopspipeline@sha256:...) is stricter:
     # a tag can be moved, a digest cannot.
-    image: ghcr.io/bibektripathy/secopspipeline:0.3.0
+    image: ghcr.io/bibektripathy/secopspipeline:0.3.1
 
     # To build from source instead, replace `image:` with this. It only works
     # from inside a repository checkout (the build context is the repo root),
