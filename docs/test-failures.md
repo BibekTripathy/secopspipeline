@@ -875,3 +875,18 @@ was changed.
   machine it passed only while gpg-agent had the passphrase cached.
 - Fix: the helper now runs git with the global and system config ignored
   (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`). No assertion changed.
+
+## CI self-scan (`make scan`, ci.yml "self-scan" job) on the v0.3.1 push, 2026-12-10
+
+- Error: `gateway: 6 finding(s) and 0 scanner error(s) would block this push`,
+  with `high aws-secret-access-key README.md:27 AWS secret access key
+  committed [wJal********************************EKEY]` the only blocking
+  finding (rule "any-verified-secret" -> block); the other findings were
+  already held or skipped before this push and do not fail the job.
+- Suspected cause: the README's new "Try it" section shows the demo's
+  blocked push as a copy-paste command, which contains AWS's published
+  example secret access key. The gateway's own scan did what it is for.
+- Fix: `.gateway-baseline.yaml` accepts that rule in `README.md` only, with
+  the same reasoning as the existing entry for `internal/demo/web/landing.go`.
+  The README keeps the real example value; nothing was split or encoded to
+  get past the scanner, and a real key anywhere else is still reported.

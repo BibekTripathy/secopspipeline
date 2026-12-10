@@ -32,6 +32,16 @@ entries:
       this one file and rule, so a real key committed anywhere else is
       still reported.
 
+  - rule: aws-secret-access-key
+    scanner: secrets
+    path: "README.md"
+    reason: >-
+      The same AWS published example secret access key as the demo landing
+      page, in the README's "Try it" command so a reader can push it to the
+      public demo and watch it get blocked. It belongs to no account and
+      grants nothing. Scoped to this one file and rule, so a real key
+      committed anywhere else is still reported.
+
   - rule: generic-assigned-secret
     scanner: secrets
     path: "internal/finding/finding.go"
