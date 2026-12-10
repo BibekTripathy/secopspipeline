@@ -15,6 +15,28 @@ skip.
 example secret to it without a token and watch the gateway reject it; see
 [the demo guide](docs/demo.md).
 
+### Try it
+
+The [landing page](https://secopspipeline.bibektripathy.com) has three
+pushes with three outcomes: a clean commit is released, AWS's example access
+key id is held for a reviewer (at `/demo/holds`), and AWS's example secret
+access key is blocked. This is the blocked one:
+
+```sh
+git init demo-secret-key && cd demo-secret-key
+printf '%s\n' 'aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY' > credentials.txt
+git add credentials.txt
+git -c user.name=visitor -c user.email=visitor@example.invalid commit -m 'try the demo'
+git push https://secopspipeline.bibektripathy.com/demo/playground.git HEAD:refs/heads/try/readme-$RANDOM
+```
+
+Only `refs/heads/try/*` is accepted, so any new `try/` name works; `$RANDOM`
+keeps two visitors from colliding. Both keys are AWS's published examples and
+grant nothing. The demo is wiped every 6 hours. The output is the one under
+[What a blocked push looks like](#what-a-blocked-push-looks-like).
+
+![The demo's audit log page: a verified hash chain with one anchored entry, the demo reset.](docs/images/demo-audit-log.png)
+
 ---
 
 ## What it does
@@ -71,6 +93,25 @@ BEFORE                              AFTER
 
 It is **not** a replacement for CI scanning and not a SAST platform. It is one
 narrow thing: the last point at which a secret can still be stopped cheaply.
+
+### Compared with GitHub push protection
+
+GitHub's own [push protection](https://docs.github.com/en/code-security/secret-scanning/introduction/about-push-protection)
+also stops secrets before they land, and for a team that only uses GitHub it
+needs no extra server. The differences:
+
+| | GitHub push protection | **This gateway** |
+|---|---|---|
+| What it scans | Secrets only | Secrets, plus dependency, IaC and commit-signature scanners |
+| Where it works | Documented for GitHub-hosted repositories | Any git remote it can push to over SSH with its deploy key |
+| Developer bypass | By default anyone with write access can bypass with a stated reason; each bypass raises an alert and an audit event | None: there is no second route to the remote |
+| Reviewer flow | [Delegated bypass](https://docs.github.com/en/code-security/secret-scanning/using-advanced-secret-scanning-and-push-protection-features/delegated-bypass-for-push-protection/about-delegated-bypass-for-push-protection): people outside the bypass list file a request that a reviewer approves or denies | `hold` verdict, approved or rejected from the dashboard |
+| Cost | Free on public repositories; private repositories need [GitHub Secret Protection](https://docs.github.com/en/get-started/learning-about-github/about-github-advanced-security) (paid) | Free software (GPLv3); you run it |
+| Self-hosted | On [GitHub Enterprise Server](https://docs.github.com/en/enterprise-server@latest/code-security/secret-scanning/introduction/about-push-protection) | Self-hosted only |
+
+What push protection has that this does not: no setup for GitHub-hosted
+repositories, and secret patterns GitHub maintains with its partners. This
+gateway is a server you deploy and keep running.
 
 ---
 
@@ -270,7 +311,7 @@ including an end-to-end suite that drives a real `git push`.
 | Prometheus metrics, health endpoints | working |
 | Container image, CI/CD | working |
 | Credential verification | working (GitHub, Slack, AWS; off by default) |
-| Public demo mode (anonymous pushes to `try/*`, scheduled reset) | working; live at secopspipeline.bibektripathy.com |
+| Public demo mode (anonymous pushes to `try/*`, scheduled reset) | working; live at [secopspipeline.bibektripathy.com](https://secopspipeline.bibektripathy.com) |
 | SAST, Sigstore/gitsign | not started |
 
 Known gaps are listed plainly in [the roadmap](docs/ROADMAP.md#honest-gaps).

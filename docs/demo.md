@@ -227,6 +227,11 @@ The live feed has been checked through the real tunnel (December 2026, v0.3.0):
 a push from another terminal shows up in the stream as it happens (check 1
 below). Run the checks again after changing anything on the Cloudflare side.
 
+On 2026-12-10 a 140-second `curl -N` of `/demo/events` through Cloudflare
+also showed a `: hb` line about every 15 seconds and no `Content-Encoding`.
+`X-Accel-Buffering` does not come through Cloudflare; the stream is not
+buffered without it.
+
 The gateway sends what an event stream needs: `Content-Type:
 text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`, a
 cleared write deadline, and a heartbeat every 15 seconds. Whether Cloudflare
@@ -618,6 +623,16 @@ browser). Check it from outside:
 `https://secopspipeline.bibektripathy.com/` loads the landing page and
 `https://secopspipeline.bibektripathy.com/metrics` is a 404.
 
+**Cloudflare's Email Address Obfuscation.** The landing page's commands contain
+`user.email=visitor@example.invalid`. With Email Address Obfuscation on,
+Cloudflare rewrites that into a `[email protected]` link, and its decoder
+script cannot restore it under the landing page's Trusted Types CSP, so a
+copied command fails. Every demo page therefore sends `Cache-Control:
+no-store, no-transform`: Cloudflare documents that it does not obfuscate a
+response that carries `no-transform`. If the commands still show `[email
+protected]`, check the header with `curl -sI` on `/`, or turn Email
+Obfuscation off for the hostname with a Configuration Rule.
+
 ---
 
 ## Outer rate limit: Cloudflare WAF
@@ -857,8 +872,6 @@ push, so they reach the terminal as `remote:` lines.
   decision forms; the commit list is in the admin dashboard, which visitors
   cannot reach.
 - **The admin dashboard is not reachable** ([above](#watching-it)).
-- **The live feed has not been checked through Cloudflare.** See
-  [SSE through Cloudflare Tunnel](#sse-through-cloudflare-tunnel).
 - It is one container on one laptop: a power or thermal event takes it down,
   and `restart: unless-stopped` brings it back with its data.
 
