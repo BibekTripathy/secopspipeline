@@ -844,3 +844,34 @@ was changed.
 - Fix: the test now writes the flipped byte in place (os.OpenFile without
   O_TRUNC, then WriteAt), so the file never shrinks and only the hash chain can
   notice. No assertion or timeout was changed.
+
+## TestRefNameSecretIsAFinding (internal/scanner/secrets/metadata_test.go), one run of `go test -race -count=1 ./...` on 2026-12-10
+
+- Error: `metadata_test.go:171: git commit --quiet -m plain message: exit status 128`,
+  `error: gpg failed to sign the data: ... gpg: signing failed: Timeout`,
+  `fatal: failed to write commit object` (FAIL, 60.17s).
+- Suspected cause: a test-environment bug, not a scanner defect. The gitIn helper
+  inherited the developer's global git config (commit.gpgsign=true), so git tried
+  to sign the test commit and the passphrase prompt timed out.
+- Fix: the helper now runs git with the user's global and system config ignored
+  (GIT_CONFIG_GLOBAL=/dev/null, GIT_CONFIG_NOSYSTEM=1). Reproduced and confirmed
+  with a throwaway global config that forces signing through /bin/false: every
+  commit-making test in the package failed before, the package passes after. No
+  assertion was changed.
+
+## internal/verify integration tests (internal/verify/integration_test.go), `go test -race -count=1 ./...` with commit signing forced, 2026-12-10
+
+- Error: `git [commit --quiet -m plain message]: exit status 128` /
+  `error: gpg failed to sign the data` / `fatal: failed to write commit object`
+  in TestAWSEndToEndThroughTheScanner, TestGitHubProviderThroughTheSecretsScanner,
+  TestAWSSecretKeyFindingInheritsItsPairsStatus (all three subtests),
+  TestDuplicateSecretAcrossFilesIsOneCallAndCachedForTheNextPush and
+  TestConcurrentScansShareOneEngine.
+- Suspected cause: the same test-environment bug as the entry above. The
+  package's `git` helper inherited the developer's global git config, so with
+  `commit.gpgsign=true` every test commit tried to sign. Found by running the
+  suite with a throwaway global config that forces signing through `/bin/false`,
+  so it failed fast instead of opening a passphrase prompt; on the owner's
+  machine it passed only while gpg-agent had the passphrase cached.
+- Fix: the helper now runs git with the global and system config ignored
+  (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`). No assertion changed.
