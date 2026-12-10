@@ -52,11 +52,18 @@ const landingCSP = "default-src 'none'; script-src 'self'; connect-src 'self'; s
 // under no-referrer sends "Origin: null" on the POST, so the Origin check of
 // the approve and reject handlers would refuse every real visitor. same-origin
 // sends the real Origin to this site and nothing to anyone else.
+//
+// Cache-Control carries no-transform so a proxy cannot rewrite a page on its
+// way out. Cloudflare's Email Address Obfuscation did: it turned
+// "user.email=visitor@example.invalid" in the copy-paste commands into a
+// protected-email link that its script then failed to decode under the CSP.
+// Commands must reach the visitor byte for byte, and Cloudflare documents that
+// it skips obfuscation when Cache-Control has no-transform.
 var securityHeaders = map[string]string{
 	"Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 	"X-Content-Type-Options":  "nosniff",
 	"Referrer-Policy":         "same-origin",
-	"Cache-Control":           "no-store",
+	"Cache-Control":           "no-store, no-transform",
 	"X-Frame-Options":         "DENY",
 }
 

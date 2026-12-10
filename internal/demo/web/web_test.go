@@ -536,3 +536,36 @@ func TestListDropsOnlyTheBadItem(t *testing.T) {
 		t.Errorf("list should show good1 and a withheld marker only:\n%s", body)
 	}
 }
+
+// TestPagesForbidProxyTransforms: the demo runs behind Cloudflare, whose Email
+// Address Obfuscation rewrote "user.email=visitor@example.invalid" in the
+// landing page's command blocks into an <a class="__cf_email__"> link. Its
+// decoder script then fails under the landing CSP, so copied commands read
+// "user.email=[email protected]" and git rejects them. Cloudflare skips
+// obfuscation for responses with Cache-Control: no-transform.
+func TestPagesForbidProxyTransforms(t *testing.T) {
+	hasToken := func(rr *httptest.ResponseRecorder, tok string) bool {
+		for _, v := range rr.Header().Values("Cache-Control") {
+			for _, p := range strings.Split(v, ",") {
+				if strings.EqualFold(strings.TrimSpace(p), tok) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	e := newEnv(t, envOpts{})
+	for _, p := range []string{"/", "/demo/holds", "/nothing"} {
+		rr := e.get(p)
+		if !hasToken(rr, "no-transform") {
+			t.Errorf("GET %s: Cache-Control = %q, want the no-transform token", p, rr.Header().Get("Cache-Control"))
+		}
+	}
+	body := e.get("/").Body.String()
+	if !strings.Contains(body, "user.email=visitor@example.invalid") {
+		t.Errorf("landing page lacks the plain text user.email=visitor@example.invalid")
+	}
+	if strings.Contains(body, "__cf_email__") || strings.Contains(body, "[email&#160;protected]") {
+		t.Errorf("landing page body is already obfuscated")
+	}
+}
