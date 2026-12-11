@@ -14,7 +14,10 @@
 // policy block live credentials while only holding unverified guesses.
 package secrets
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 // Rule is one pattern-based detection.
 type Rule struct {
@@ -38,9 +41,71 @@ type Rule struct {
 	// other over the whole corpus.
 	Literals []string
 
+	// Ignore, when set, rejects a match whose captured value has the rule's
+	// shape but is not a credential. The scanner and Mask both skip an ignored
+	// match and go on to the next match on the same line, so a credential later
+	// in the line is still found.
+	Ignore func(secret string) bool
+
 	// literals is Literals as bytes, built once by init.
 	literals [][]byte
 }
+
+// find returns the first match of r in line that Ignore does not reject.
+// Without an Ignore it is a single FindStringSubmatch.
+func (r *Rule) find(line string) (string, bool) {
+	if r.Ignore == nil {
+		m := r.Pattern.FindStringSubmatch(line)
+		if len(m) < 2 {
+			return "", false
+		}
+		return m[1], true
+	}
+	for _, m := range r.Pattern.FindAllStringSubmatch(line, -1) {
+		if len(m) >= 2 && !r.Ignore(m[1]) {
+			return m[1], true
+		}
+	}
+	return "", false
+}
+
+// notACredential is generic-assigned-secret's Ignore. It rejects only values
+// that have the rule's shape (a long string next to a secret-sounding name)
+// but that cannot be a secret:
+//
+//   - a value starting with "urn:", such as a token-type identifier;
+//   - a URL with no userinfo and no query string, such as a token endpoint.
+//     A fragment is treated like a query: OAuth implicit-flow tokens travel
+//     in the fragment, so any '#' keeps the value reportable;
+//   - a placeholder: one repeated character (8 or more) after an optional
+//     prefix of up to 4 characters, as in "SK" followed by 32 x's.
+//
+// Everything else, including a URL carrying credentials or a signed query,
+// is still reported.
+func notACredential(v string) bool {
+	if len(v) >= 4 && strings.EqualFold(v[:4], "urn:") {
+		return true
+	}
+	if urlScheme.MatchString(v) && !strings.ContainsAny(v, "@?#") {
+		return true
+	}
+	for p := 0; p <= 4 && len(v)-p >= 8; p++ {
+		c := v[p]
+		same := true
+		for i := p + 1; i < len(v); i++ {
+			if v[i] != c {
+				same = false
+				break
+			}
+		}
+		if same {
+			return true
+		}
+	}
+	return false
+}
+
+var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
 // init precomputes the byte form of every rule's literals and builds the
 // default prefilter, so matching a line allocates nothing.
@@ -144,6 +209,7 @@ var DefaultRules = []Rule{
 		ID:          "generic-assigned-secret",
 		Description: "Credential-looking value assigned to a secret-named variable",
 		Pattern:     regexp.MustCompile(`(?i)(?:password|passwd|pwd|secret|token|api[_.-]?key|auth|credential)[a-z0-9_.-]*["']?\s*[:=]\s*["']([^"'\s]{12,})["']`),
+		Ignore:      notACredential,
 		Literals: []string{
 			"password", "passwd", "pwd", "secret", "token", "auth", "credential",
 			"apikey", "api_key", "api-key", "api.key",

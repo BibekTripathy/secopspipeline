@@ -294,9 +294,8 @@ func newShapeNegatives() []Case {
 		"    export VAULT_TOKEN=hvs."+strings.Repeat("X", 8),
 	), "prefix in prose and a short placeholder"))
 
-	// Unquoted, as Twilio's own quickstarts write it. Quoting these
-	// placeholders makes generic-assigned-secret fire on the x's; that false
-	// positive is listed under the frontier in the detection report.
+	// Unquoted, as Twilio's own quickstarts write it. The quoted form is
+	// covered by twilio-env-example-quoted (generic.go).
 	add(neg("twilio-env-example", ".env.example", fmtLines(
 		"TWILIO_ACCOUNT_SID=AC"+strings.Repeat("x", 32),
 		"TWILIO_API_KEY=SK"+strings.Repeat("x", 32),

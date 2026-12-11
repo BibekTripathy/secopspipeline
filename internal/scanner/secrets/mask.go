@@ -30,6 +30,9 @@ func Mask(s string) string {
 	for _, rule := range DefaultRules {
 		for _, m := range rule.Pattern.FindAllStringSubmatchIndex(s, -1) {
 			if len(m) >= 4 && m[2] >= 0 && m[3] > m[2] {
+				if rule.Ignore != nil && rule.Ignore(s[m[2]:m[3]]) {
+					continue
+				}
 				spans = append(spans, span{m[2], m[3]})
 			}
 		}
@@ -114,7 +117,7 @@ func encodedRuns(s string) [][2]int {
 func matchesAnyRule(text string) bool {
 	for _, line := range strings.Split(text, "\n") {
 		for _, rule := range DefaultRules {
-			if m := rule.Pattern.FindStringSubmatch(line); len(m) >= 2 {
+			if _, ok := rule.find(line); ok {
 				return true
 			}
 		}

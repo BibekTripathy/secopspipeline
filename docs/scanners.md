@@ -67,6 +67,15 @@ shapes it handles that are easy to get wrong, both found by the corpus:
 SECRET_KEY = "…"        # a keyword with a suffix, not directly followed by =
 ```
 
+It skips three kinds of value that have its shape but are not credentials:
+anything starting with `urn:` (a token-type identifier, not a token); a URL
+with no userinfo, query string or fragment (a token endpoint, not a token); and
+a single repeated character after an optional prefix of up to four characters
+(`"SK"` followed by 32 `x`'s, a documentation placeholder). A URL that carries
+credentials (`postgres://user:pass@…`, `https://user:token@…`) or a signed query
+(`?sv=…&sig=…`) is still reported, and so is a credential later on the same
+line as a skipped value.
+
 ### 2. Entropy
 
 Shannon entropy per character, for credentials with no fixed shape.

@@ -397,11 +397,10 @@ func (m *matcher) line(line string, lineNo int, encoding string) {
 		if !cand[i] {
 			continue
 		}
-		match := rule.Pattern.FindStringSubmatch(line)
-		if match == nil || len(match) < 2 {
+		secret, ok := rule.find(line)
+		if !ok {
 			continue
 		}
-		secret := match[1]
 
 		sev := finding.SeverityMedium
 		meta := map[string]string{"rule": rule.Description, "layer": "pattern"}

@@ -112,8 +112,10 @@ func Build() []Case {
 			cases = append(cases, c)
 		}
 	}
+	cases = append(cases, genericPositives(genericGenerator())...)
 	cases = append(cases, negatives(g)...)
-	return append(cases, newShapeNegatives()...)
+	cases = append(cases, newShapeNegatives()...)
+	return append(cases, genericNegatives()...)
 }
 
 // Positives returns only the planted-secret cases.

@@ -4,10 +4,10 @@ Corpus seed `20261026`. Regenerate with `make redteam`.
 
 | Metric | Value |
 |---|---|
-| Planted secrets | 64 |
-| Detected | 64 |
+| Planted secrets | 67 |
+| Detected | 67 |
 | **Detection rate** | **100.0%** |
-| Look-alike files | 41 |
+| Look-alike files | 43 |
 | False positives | 0 |
 
 ## By rule
@@ -17,7 +17,7 @@ Corpus seed `20261026`. Regenerate with `make redteam`.
 | aws-access-key-id | 18 | 18 |
 | aws-secret-access-key | 3 | 3 |
 | gateway-token | 1 | 1 |
-| generic-assigned-secret | 9 | 9 |
+| generic-assigned-secret | 12 | 12 |
 | github-token | 13 | 13 |
 | google-api-key | 3 | 3 |
 | jwt | 3 | 3 |
@@ -48,9 +48,9 @@ and moves into the main corpus, so the two sets stay honest.
 
 | Set | Detected | Total | Rate |
 |---|---|---|---|
-| Main corpus | 64 | 64 | 100.0% |
+| Main corpus | 67 | 67 | 100.0% |
 | Frontier | 0 | 18 | 0.0% |
-| **Overall** | **64** | **82** | **78.0%** |
+| **Overall** | **67** | **85** | **78.8%** |
 
 | Case | File | Should be caught by | Result | Rule fired |
 |---|---|---|---|---|
@@ -99,10 +99,10 @@ or quarantine repo.
 
 | Path | Detected | Rate |
 |---|---|---|
-| `ScanContent` | 64/64 | 100.0% |
-| Push path (history only, 106 blobs) | 64/64 | 100.0% |
+| `ScanContent` | 67/67 | 100.0% |
+| Push path (history only, 111 blobs) | 67/67 | 100.0% |
 
-Look-alikes producing extra findings via the push path: 0 of 41. The test
+Look-alikes producing extra findings via the push path: 0 of 43. The test
 fails if the push-path rate drops below the `ScanContent` rate or if a
 look-alike fires via push when it did not directly.
 

@@ -210,3 +210,69 @@ func TestEveryRuleHasAPrefilter(t *testing.T) {
 		}
 	}
 }
+
+func TestGenericIgnore(t *testing.T) {
+	rep := func(s string, n int) string { return strings.Repeat(s, n) }
+	ignored := []string{
+		"urn:ietf:params:oauth:token-type:jwt",
+		"URN:example:thing:one",
+		"https://sts.googleapis.com/v1/token",
+		"http://localhost:8080/callback/path",
+		"SK" + rep("x", 32),
+		rep("x", 12),
+		rep("*", 12),
+		rep("0", 12),
+		"ab" + rep("*", 10),
+	}
+	kept := []string{
+		"postgres://orders:" + rep("a1", 10) + "@db.internal:5432/orders",
+		"https://deploy:" + rep("b2", 20) + "@git.example.com/acme/api.git",
+		"https://acct.blob.core.windows.net/c?sv=2022-11-02&sig=" + rep("c3", 16),
+		"https://app.example.com/cb#access_token=" + rep("d4", 16),
+		"abcdefghijklmnop",
+		"abcde" + rep("x", 10),
+		rep("x", 11) + "y",
+	}
+	for _, v := range ignored {
+		if !notACredential(v) {
+			t.Errorf("%q should be ignored", v)
+		}
+	}
+	for _, v := range kept {
+		if notACredential(v) {
+			t.Errorf("%q should be reported", v)
+		}
+	}
+}
+
+func genericLine(apiKey string) string {
+	return `{"token_url": "https://sts.googleapis.com/v1/token", "api_key": "` + apiKey + `"}`
+}
+
+func TestGenericIgnoreSkipsToLaterCredentialOnLine(t *testing.T) {
+	const alnum = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	key := make([]byte, 24)
+	for i := range key {
+		key[i] = alnum[(i*7+3)%len(alnum)]
+	}
+	apiKey := string(key)
+	line := genericLine(apiKey)
+
+	var generic []finding.Finding
+	for _, f := range scanLine(t, line) {
+		if f.RuleID == "generic-assigned-secret" {
+			generic = append(generic, f)
+		}
+	}
+	if len(generic) != 1 {
+		t.Fatalf("want exactly one generic-assigned-secret finding, got %d: %v", len(generic), generic)
+	}
+	if generic[0].Redacted != Redact(apiKey) {
+		t.Errorf("Redacted = %q, want %q", generic[0].Redacted, Redact(apiKey))
+	}
+
+	want := `{"token_url": "https://sts.googleapis.com/v1/token", "api_key": "` + Redact(apiKey) + `"}`
+	if got := Mask(line); got != want {
+		t.Errorf("Mask = %q, want %q", got, want)
+	}
+}
