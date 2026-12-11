@@ -312,7 +312,7 @@ v0.3.1 fixes the public demo behind Cloudflare: its pages now send
 breaks the landing page's copy-paste commands. It also makes two test
 packages ignore the developer's own git config.
 
-The MVP is complete and tested: 911 test functions across 31 packages,
+The MVP is complete and tested: 924 test functions across 31 packages,
 including an end-to-end suite that drives a real `git push`.
 
 <!-- counted with: grep -rhE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | wc -l  and  grep -rlE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | xargs -n1 dirname | sort -u | wc -l  (top-level Test functions, TestMain excluded; packages containing at least one) -->

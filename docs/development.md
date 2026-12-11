@@ -66,7 +66,8 @@ lines at the top of `push.tape`.
 
 ## Test layout
 
-149 test functions across 17 packages.
+The current count, and the command that produces it, is in
+[the README's status section](../README.md#status).
 
 | Suite | Purpose |
 |---|---|
@@ -99,12 +100,14 @@ have:
 make redteam
 ```
 
-56 planted secrets across 27 file contexts, plus 27 look-alike negatives. It
-gates CI: a rule change that drops detection, or starts firing on
-look-alikes, fails the build.
+Three sets, counted in [the detection report](detection-report.md): planted
+secrets, each written against a rule that exists; look-alike files that must
+stay silent; and the frontier, shapes the scanner misses. The first two gate
+CI: a rule change that drops detection below 95%, or makes a look-alike fire,
+fails the build. The frontier is reported, not enforced.
 
 **Credential strings are generated from shape templates at run time, never
-committed.** A file of 56 realistic credentials is exactly what a secret
+committed.** A file of realistic credentials is exactly what a secret
 scanner exists to stop — committing one would trip GitHub's push protection
 on this repository and on every fork. The surrounding file contexts stay
 literal, because that context is what the scanner has to cope with. A fixed
@@ -113,13 +116,16 @@ seed keeps runs reproducible.
 ### Adding cases
 
 The valuable work is the opposite of raising the number: **add cases for
-shapes the scanner misses and let the rate fall.** Every current case was
-written against a rule that already exists, so 100% means "no regression",
-not "nothing escapes".
+shapes the scanner misses.** A new shape goes in the frontier first: write it
+in `test/redteam/frontier.go` with `mkFrontier`, in the kind of file it really
+shows up in, with at least one look-alike next to it in `newShapeNegatives`.
+It is scanned and reported but does not count toward the 95% floor. When a
+rule starts catching it, `TestFrontierStaysMissed` fails until the case moves
+into the main corpus (`mk`, with `WantRule` set to the rule that fired), where
+the floor protects it.
 
-Candidates: Azure connection strings, GCP service-account JSON, npm and PyPI
-publish tokens, Vault tokens, Twilio and SendGrid keys, base64- or hex-wrapped
-credentials that defeat the pattern layer.
+What the frontier holds today, and what would catch it, is in
+[the roadmap](ROADMAP.md#corpus-work-that-remains).
 
 ---
 
@@ -132,7 +138,7 @@ make bench
 Shared CI runners are too noisy to track percentages, so benchmarks run
 non-gating there. Use them locally to catch order-of-magnitude regressions.
 
-Two optimisations came out of writing them, worth 18–22× between them — a
+Two optimisations came out of writing them, worth 18–21× between them — a
 `git` process spawn per changed file, and ten regexes run against every line.
 Detail in [benchmark.md](benchmark.md).
 

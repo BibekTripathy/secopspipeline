@@ -25,7 +25,7 @@ MVP was scoped at two to three weeks of work; the stretch goals come after it.
       reported rather than enforced
 - [x] Scan-time benchmark vs push size (`make bench`), plus the two
       optimisations it paid for: a batched `git cat-file` reader and a
-      literal prefilter ahead of the regex layer (18-22x)
+      literal prefilter ahead of the regex layer (18-21x)
 - [x] Dependency scanner: OSV batch client with an advisory cache, and
       parsers for `go.mod`, `requirements.txt` and `package-lock.json`
 - [x] Per-repo policy files, loaded and validated at startup
