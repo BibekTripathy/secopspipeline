@@ -42,7 +42,7 @@ gets bypassed, which is worse than no scanner at all.
 The rate above calls the scanner's `ScanContent` directly. To check that the
 real push path does not lose anything on the way, `TestDetectionThroughPush`
 (`test/redteam/push_test.go`) builds one temporary git repository holding the
-whole corpus (positives and look-alikes) spread over 10 commits, then adds an
+whole corpus (positives and look-alikes) spread over 9 commits, then adds an
 unrelated tip commit that deletes every corpus file. The net diff of the push
 is therefore just one harmless file; the secrets only survive in history. The
 test describes the push as `gateway.describe` does (`gitutil.NewCommits`,
@@ -57,9 +57,7 @@ or quarantine repo.
 
 Look-alikes producing extra findings via the push path: 0 of 27. The test
 fails if the push-path rate drops below the `ScanContent` rate or if a
-look-alike fires via push when it did not directly. Note that
-`make redteam` regenerates this file from `TestReportFile`, which does not yet
-emit this section.
+look-alike fires via push when it did not directly.
 
 ## Evasion cases
 

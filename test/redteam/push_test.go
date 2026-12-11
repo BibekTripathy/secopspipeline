@@ -165,6 +165,61 @@ func findingsByBlob(t *testing.T, s *secrets.Scanner, tg *scanner.Target) map[st
 	return out
 }
 
+// pushResult is what the push-path measurement counts, shared by the test and
+// the report so the two cannot disagree.
+type pushResult struct {
+	Positives   int
+	ContentHits int
+	PushHits    int
+	Blobs       int
+	Commits     int
+	Negatives   int
+	ExtraNeg    int
+	// MissedPush names positives found by ScanContent but not via push.
+	MissedPush []Case
+	// ExtraFindings describes each look-alike finding that only the push
+	// path produced.
+	ExtraFindings []string
+}
+
+// measurePush builds the push fixture over the whole of Build() and counts
+// detections both ways.
+func measurePush(t *testing.T, s *secrets.Scanner) (*pushFixture, pushResult) {
+	t.Helper()
+	fx := buildPushFixture(t, Build())
+	byBlob := findingsByBlob(t, s, fx.target)
+
+	positives := Positives()
+	r := pushResult{
+		Positives: len(positives),
+		Blobs:     len(fx.target.NewBlobs),
+		Commits:   len(fx.target.Commits),
+	}
+	for _, c := range positives {
+		if hasRule(scanCase(t, s, c), c.WantRule) {
+			r.ContentHits++
+		}
+		if hasRule(byBlob[fx.oid[c.Name]], c.WantRule) {
+			r.PushHits++
+		} else {
+			r.MissedPush = append(r.MissedPush, c)
+		}
+	}
+	negatives := Negatives()
+	r.Negatives = len(negatives)
+	for _, c := range negatives {
+		viaPush := detections(byBlob[fx.oid[c.Name]])
+		if len(viaPush) > len(detections(scanCase(t, s, c))) {
+			r.ExtraNeg++
+			for _, f := range viaPush {
+				r.ExtraFindings = append(r.ExtraFindings,
+					fmt.Sprintf("%-34s %-24s line %d", c.Name, f.RuleID, f.Line))
+			}
+		}
+	}
+	return fx, r
+}
+
 // TestDetectionThroughPush measures detection over the real push path:
 // history spread across many commits, a tip commit that deletes everything,
 // blobs enumerated by gitutil.PushedBlobs and read through a shared
@@ -172,8 +227,7 @@ func findingsByBlob(t *testing.T, s *secrets.Scanner, tg *scanner.Target) map[st
 // corpus, and look-alikes must stay silent.
 func TestDetectionThroughPush(t *testing.T) {
 	s := secrets.New(nil)
-	all := Build()
-	fx := buildPushFixture(t, all)
+	fx, r := measurePush(t, s)
 
 	// Guards the premise: the net diff must hide the whole corpus.
 	for _, f := range fx.target.Files {
@@ -181,44 +235,27 @@ func TestDetectionThroughPush(t *testing.T) {
 			t.Fatalf("net diff unexpectedly contains corpus file %s", f.Path)
 		}
 	}
-	byBlob := findingsByBlob(t, s, fx.target)
 
-	positives := Positives()
-	var contentHits, pushHits int
-	for _, c := range positives {
-		if hasRule(scanCase(t, s, c), c.WantRule) {
-			contentHits++
-		}
-		if hasRule(byBlob[fx.oid[c.Name]], c.WantRule) {
-			pushHits++
-		} else {
-			t.Logf("  MISSED via push %-36s %-24s", c.Name, c.WantRule)
-		}
+	for _, c := range r.MissedPush {
+		t.Logf("  MISSED via push %-36s %-24s", c.Name, c.WantRule)
 	}
-	n := float64(len(positives))
-	contentRate := float64(contentHits) / n
-	pushRate := float64(pushHits) / n
-	t.Logf("ScanContent detection: %d/%d = %.1f%%", contentHits, len(positives), contentRate*100)
+	n := float64(r.Positives)
+	contentRate := float64(r.ContentHits) / n
+	pushRate := float64(r.PushHits) / n
+	t.Logf("ScanContent detection: %d/%d = %.1f%%", r.ContentHits, r.Positives, contentRate*100)
 	t.Logf("push-path detection:   %d/%d = %.1f%% (%d commits, %d blobs, net diff %d files)",
-		pushHits, len(positives), pushRate*100, len(fx.target.Commits), len(fx.target.NewBlobs), len(fx.target.Files))
+		r.PushHits, r.Positives, pushRate*100, r.Commits, r.Blobs, len(fx.target.Files))
 
 	if pushRate < contentRate {
 		t.Errorf("push-path detection %.1f%% is below ScanContent detection %.1f%%", pushRate*100, contentRate*100)
 	}
 
 	// Negatives: the push path must not add findings ScanContent does not.
-	var extra int
-	for _, c := range Negatives() {
-		viaPush := detections(byBlob[fx.oid[c.Name]])
-		if len(viaPush) > len(detections(scanCase(t, s, c))) {
-			extra++
-			for _, f := range viaPush {
-				t.Logf("  EXTRA FINDING via push %-34s %-24s line %d", c.Name, f.RuleID, f.Line)
-			}
-		}
+	for _, e := range r.ExtraFindings {
+		t.Logf("  EXTRA FINDING via push %s", e)
 	}
-	t.Logf("look-alikes with extra findings via push: %d/%d", extra, len(Negatives()))
-	if extra > maxFalsePositives {
-		t.Errorf("%d look-alike(s) produced findings via push that ScanContent did not", extra)
+	t.Logf("look-alikes with extra findings via push: %d/%d", r.ExtraNeg, r.Negatives)
+	if r.ExtraNeg > maxFalsePositives {
+		t.Errorf("%d look-alike(s) produced findings via push that ScanContent did not", r.ExtraNeg)
 	}
 }

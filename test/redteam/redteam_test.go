@@ -249,6 +249,9 @@ The false positive count is the number to watch. A scanner that cries wolf
 gets bypassed, which is worse than no scanner at all.
 `)
 
+	writePushSection(t, &b, s)
+	writeEvasionSection(&b)
+
 	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
 		t.Fatalf("write report: %v", err)
 	}
@@ -288,3 +291,79 @@ func contains(ns []int, want int) bool {
 	}
 	return false
 }
+
+// numberWord spells 1-9 as a word and anything else as digits.
+func numberWord(n int) string {
+	words := []string{"Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"}
+	if n >= 0 && n < len(words) {
+		return words[n]
+	}
+	return fmt.Sprintf("%d", n)
+}
+
+func pct(n, d int) float64 {
+	if d == 0 {
+		return 0
+	}
+	return float64(n) / float64(d) * 100
+}
+
+func writePushSection(t *testing.T, b *strings.Builder, s *secrets.Scanner) {
+	t.Helper()
+	_, r := measurePush(t, s)
+	b.WriteString("\n## Detection through the push path\n\n")
+	fmt.Fprintf(b, "The rate above calls the scanner's `ScanContent` directly. To check that the\n"+
+		"real push path does not lose anything on the way, `TestDetectionThroughPush`\n"+
+		"(`test/redteam/push_test.go`) builds one temporary git repository holding the\n"+
+		"whole corpus (positives and look-alikes) spread over %d commits, then adds an\n", r.Commits-1)
+	b.WriteString("unrelated tip commit that deletes every corpus file. The net diff of the push\n" +
+		"is therefore just one harmless file; the secrets only survive in history. The\n" +
+		"test describes the push as `gateway.describe` does (`gitutil.NewCommits`,\n" +
+		"`ChangedFiles`, `PushedBlobs`, with a shared `gitutil.BlobReader`) and runs\n" +
+		"the secrets scanner's `Scan` over it. It does not stand up the full gateway\n" +
+		"or quarantine repo.\n\n")
+	b.WriteString("| Path | Detected | Rate |\n|---|---|---|\n")
+	fmt.Fprintf(b, "| `ScanContent` | %d/%d | %.1f%% |\n", r.ContentHits, r.Positives, pct(r.ContentHits, r.Positives))
+	fmt.Fprintf(b, "| Push path (history only, %d blobs) | %d/%d | %.1f%% |\n\n",
+		r.Blobs, r.PushHits, r.Positives, pct(r.PushHits, r.Positives))
+	fmt.Fprintf(b, "Look-alikes producing extra findings via the push path: %d of %d. The test\n"+
+		"fails if the push-path rate drops below the `ScanContent` rate or if a\n"+
+		"look-alike fires via push when it did not directly.\n", r.ExtraNeg, r.Negatives)
+}
+
+func writeEvasionSection(b *strings.Builder) {
+	fmt.Fprintf(b, "\n## Evasion cases\n\n%s of the planted secrets, all `aws-access-key-id`, probe exemptions the\n", numberWord(len(evasionPositives())))
+	b.WriteString(evasionText)
+}
+
+const evasionText = `scanner used to have rather than a rule. They were invisible before:
+
+| Case | Probes |
+|---|---|
+| ` + "`aws-key-in-dot-lock-file` (`x.lock`)" + ` | text under a skip-listed name |
+| ` + "`aws-key-in-dot-png-file` (`x.png`)" + ` | text under a skip-listed name |
+| ` + "`aws-key-in-go-sum` (`go.sum`)" + ` | text under a skip-listed exact name |
+| ` + "`aws-key-base64-in-k8s-secret`" + ` | base64 ` + "`KEY=value`" + ` pair in a Secret manifest |
+| ` + "`aws-key-base64-bare-in-json`" + ` | unpadded URL-safe base64 of the bare key |
+
+They have their own generator (seeded ` + "`Seed+1`" + `), so adding them did not
+change any value in the original 56 cases.
+
+` + "`test/redteam/evasion_test.go`" + ` covers what a detection rate cannot, because
+the design does **not** detect these, and the assertions say so explicitly:
+
+| Attack | Detected? | Guarantee asserted |
+|---|---|---|
+| NUL byte before a secret in a text file | **no** | one ` + "`secrets.skipped` (`binary`)" + `; ` + "`on_skip: hold` holds, `block`" + ` blocks |
+| secret in the first 1 MiB of a >1 MiB file | **yes** | found at its line; one ` + "`too-large`" + ` notice |
+| secret past 1 MiB of a >1 MiB file | **no** | ` + "`too-large`" + ` notice; ` + "`on_skip: block`" + ` blocks; ` + "`max_file_bytes: 4 MiB`" + ` finds it |
+| secret in a commit message | **yes** | finding on ` + "`commit:<sha>`" + `, default policy blocks |
+
+The binary look-alike in the negatives is no longer silent: it must yield
+exactly one ` + "`binary`" + ` notice and no detection. Skip notices are not counted as
+false positives, since they report content that was not scanned, not a
+credential.
+
+The same cases run through the push path (a real git repository, blobs read
+through the shared ` + "`BlobReader`" + `), not just ` + "`ScanContent`" + `.
+`
