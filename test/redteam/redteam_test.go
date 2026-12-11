@@ -249,6 +249,7 @@ The false positive count is the number to watch. A scanner that cries wolf
 gets bypassed, which is worse than no scanner at all.
 `)
 
+	writeFrontierSection(&b, s, len(positives), detected)
 	writePushSection(t, &b, s)
 	writeEvasionSection(&b)
 
@@ -292,6 +293,21 @@ func contains(ns []int, want int) bool {
 	return false
 }
 
+// detectedOnLine returns the sorted, unique ids of the rules that fired on
+// the given line, ignoring secrets.skipped notices.
+func detectedOnLine(fs []finding.Finding, line int) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, f := range detections(fs) {
+		if f.Line == line && !seen[f.RuleID] {
+			seen[f.RuleID] = true
+			out = append(out, f.RuleID)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // numberWord spells 1-9 as a word and anything else as digits.
 func numberWord(n int) string {
 	words := []string{"Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"}
@@ -299,6 +315,72 @@ func numberWord(n int) string {
 		return words[n]
 	}
 	return fmt.Sprintf("%d", n)
+}
+
+func ruleExists(id string) bool {
+	for _, r := range secrets.DefaultRules {
+		if r.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func firedOrNone(rules []string) string {
+	if len(rules) == 0 {
+		return "none"
+	}
+	return "`" + strings.Join(rules, "`, `") + "`"
+}
+
+func writeFrontierSection(b *strings.Builder, s *secrets.Scanner, mainTotal, mainDetected int) {
+	frontier := Frontier()
+	var frontDetected int
+	rows := make([]string, 0, len(frontier))
+	for _, c := range frontier {
+		fired := detectedOnLine(s.ScanContent(context.Background(), c.Path, []byte(c.Content)), c.WantLine)
+		result := "missed"
+		if len(fired) > 0 {
+			frontDetected++
+			result = "detected"
+		}
+		want := "`" + c.WantRule + "`"
+		if !ruleExists(c.WantRule) {
+			want += " (no such rule yet)"
+		}
+		rows = append(rows, fmt.Sprintf("| `%s` | `%s` | %s | %s | %s |\n",
+			c.Name, c.Path, want, result, firedOrNone(fired)))
+	}
+	total := mainTotal + len(frontier)
+	all := mainDetected + frontDetected
+
+	b.WriteString("\n## Frontier: shapes the scanner misses\n\n")
+	b.WriteString("The main corpus only holds shapes a rule already covers, so its rate cannot go\n" +
+		"down by finding new gaps. The frontier is the opposite: credential shapes that\n" +
+		"real projects use and the scanner does not catch. It is reported here, not\n" +
+		"enforced: it does not count toward the detection floor and a miss does not\n" +
+		"fail the build. A frontier case that is detected fails `TestFrontierStaysMissed`\n" +
+		"and moves into the main corpus, so the two sets stay honest.\n\n")
+	b.WriteString("| Set | Detected | Total | Rate |\n|---|---|---|---|\n")
+	fmt.Fprintf(b, "| Main corpus | %d | %d | %.1f%% |\n", mainDetected, mainTotal, pct(mainDetected, mainTotal))
+	fmt.Fprintf(b, "| Frontier | %d | %d | %.1f%% |\n", frontDetected, len(frontier), pct(frontDetected, len(frontier)))
+	fmt.Fprintf(b, "| **Overall** | **%d** | **%d** | **%.1f%%** |\n\n", all, total, pct(all, total))
+	b.WriteString("| Case | File | Should be caught by | Result | Rule fired |\n|---|---|---|---|---|\n")
+	for _, r := range rows {
+		b.WriteString(r)
+	}
+
+	b.WriteString("\n### Main-corpus cases from the same exercise\n\n")
+	b.WriteString("These shapes were tried in the same exercise and the scanner already catches\n" +
+		"them, so they live in the main corpus and count toward its rate.\n\n")
+	b.WriteString("| Case | File | Rule fired |\n|---|---|---|\n")
+	for _, c := range newShapes() {
+		if c.Frontier {
+			continue
+		}
+		fired := detectedOnLine(s.ScanContent(context.Background(), c.Path, []byte(c.Content)), c.WantLine)
+		fmt.Fprintf(b, "| `%s` | `%s` | %s |\n", c.Name, c.Path, firedOrNone(fired))
+	}
 }
 
 func pct(n, d int) float64 {

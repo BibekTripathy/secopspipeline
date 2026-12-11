@@ -41,6 +41,13 @@ type Case struct {
 	Secret string
 	// Note explains what the case is probing.
 	Note string
+	// Frontier marks a shape the scanner is known to miss. Frontier cases are
+	// scanned and reported but are not part of Build, so they never count
+	// toward the detection rate. WantRule names the rule that should catch the
+	// case, which may not exist yet. TestFrontierStaysMissed fails once one is
+	// detected: it then belongs in the main corpus (clear Frontier, set WantRule
+	// to the rule that fired).
+	Frontier bool
 }
 
 // IsPositive reports whether the case plants a credential.
@@ -100,7 +107,13 @@ func Build() []Case {
 	cases := positives(g)
 	cases = append(cases, morePositives(g)...)
 	cases = append(cases, evasionPositives()...)
-	return append(cases, negatives(g)...)
+	for _, c := range newShapes() {
+		if !c.Frontier {
+			cases = append(cases, c)
+		}
+	}
+	cases = append(cases, negatives(g)...)
+	return append(cases, newShapeNegatives()...)
 }
 
 // Positives returns only the planted-secret cases.

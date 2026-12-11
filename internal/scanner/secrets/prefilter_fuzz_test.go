@@ -65,6 +65,11 @@ func fuzzSeedLines() []string {
 	for _, c := range redteam.Build() {
 		seeds = append(seeds, strings.Split(c.Content, "\n")...)
 	}
+	// Frontier shapes have no rule yet; seeding them gives a future rule's
+	// prefilter literals coverage from the start.
+	for _, c := range redteam.Frontier() {
+		seeds = append(seeds, strings.Split(c.Content, "\n")...)
+	}
 	return seeds
 }
 
