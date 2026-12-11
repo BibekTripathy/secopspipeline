@@ -3,6 +3,10 @@
 **A commit quarantine gateway: a git proxy that holds every push in
 quarantine, scans it, and forwards it upstream only if policy allows.**
 
+![A terminal pushes a clean commit through the gateway, which releases it upstream. Then AWS's documented example secret key is blocked, with the masked finding and the policy's reasons shown; the amended commit is released, and AWS's example access key ID is held for a reviewer. The secrets are AWS's published example keys, shown masked.](docs/media/push.gif)
+
+*Recorded by `make demo-gif` against a throwaway local gateway; see [Development](docs/development.md#demo-gifs).*
+
 A pre-commit hook is advice. `git push --no-verify` skips it, and so does a
 push from CI, a web editor, or any machine where the hook was never
 installed. This sits **in the push path** instead, where there is nothing to
@@ -153,6 +157,8 @@ scope (it cannot push):
 From the dashboard a reviewer can approve, reject or expire a held push (each
 with a required note). The overview counts come from the audit log, so they
 survive restarts, and failed logins are rate limited per client address.
+
+![A reviewer signs in to the dashboard with a review token, opens the held push from the terminal demo, and sees the masked AWS example access key ID. They approve it with a required note, and the overview counts update.](docs/media/dashboard.gif)
 
 → [Reviewer dashboard](docs/usage.md#reviewer-dashboard)
 

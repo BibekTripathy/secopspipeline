@@ -107,13 +107,13 @@ Roughly in the order they pay off:
 
 ## For the portfolio
 
-Reviewers look at three things first. Two are done; the demo GIF is still
-open:
+Reviewers look at three things first, and all three are done:
 
 1. a README with an architecture diagram — **done**
 2. one measured result — **done**: 100% detection over 61 planted secrets
    with 0 false positives, and 46 ms to scan a 200-file push
-3. a short demo GIF — **unblocked**; the e2e suite shows the exact flow to record
+3. a short demo GIF — **done**: two, at the top of the README and in its
+   reviewer-dashboard paragraph, recorded by `make demo-gif`
 
 ## Performance work that remains
 
