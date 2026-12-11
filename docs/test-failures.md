@@ -907,3 +907,23 @@ was changed.
   checks that property directly. Config validation and every assertion are unchanged.
 - Not fixed by this: another process can still take a reserved port before the
   gateway binds it; that fails differently (bind: address already in use) and has not been observed.
+
+## TestDemoTamperNoAnchorCases/a_rewrite_after_the_newest_anchor_is_not_caught (test/e2e/demo_tamper_e2e_test.go), full -race run under load
+
+- Error: `demo_tamper_e2e_test.go:864: unexpected EOF` /
+  `--- FAIL: TestDemoTamperNoAnchorCases/a_rewrite_after_the_newest_anchor_is_not_caught` /
+  `httputil: ReverseProxy read error during body copy: read tcp 127.0.0.1:...: use of closed network connection`
+- Suspected cause: the test's TLS proxy (`newTLSProxy` in test/e2e/demo_public_e2e_test.go), not the gateway.
+  The proxy is an `httputil.ReverseProxy` with `FlushInterval: -1`, so it flushes response headers as soon as
+  they arrive. The HTTP/1.1 server then closes the request body. For a body with a Content-Length, the Transport
+  reads once more after sending it to detect extra data; when that read lands after the flush it fails
+  ("http: invalid Read on closed Body"), and the Transport closes the upstream connection while the response body
+  is still being copied (read error "use of closed network connection" a few ms in, after 3713 bytes), so the
+  client sees "unexpected EOF". The gateway handled the request correctly and logged the tamper outcome.
+  Evidence: the proxy's request context was not canceled, and the failing read on the proxied POST body happened
+  after all of its 119-124 bytes had been read. Reproduced in about 1 of 12 runs with six CPU-burning processes
+  running, both before and after the uncommitted secrets-rule change, so it is unrelated to that change;
+  never reproduced on a quiet machine.
+- Fix: the proxy buffers the request body (`io.ReadAll`, replaced with a `bytes.Reader`, `ContentLength` set)
+  before handing it to the ReverseProxy, so the Transport's final body read never touches a closed body.
+  No assertion changed; `FlushInterval: -1` kept for the live-feed SSE tests.

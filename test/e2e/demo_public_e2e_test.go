@@ -77,7 +77,25 @@ func newTLSProxy(t *testing.T, upstreamAddr string) *tlsProxy {
 			pr.Out.Header.Set("CF-Connecting-IP", v)
 		},
 	}
-	srv := httptest.NewUnstartedServer(rp)
+	// Buffer the request body before proxying. With FlushInterval -1 the proxy
+	// flushes the response headers as soon as they arrive; the server then closes
+	// the request body, and the Transport's final read of a Content-Length body
+	// can land after that close and fail, which drops the upstream connection
+	// mid-response ("unexpected EOF" at the client). Reading the body up front
+	// means the Transport never touches a body the server has already closed.
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			b, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, "read request body: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(b))
+			r.ContentLength = int64(len(b))
+		}
+		rp.ServeHTTP(w, r)
+	})
+	srv := httptest.NewUnstartedServer(handler)
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
