@@ -19,8 +19,10 @@ MVP was scoped at two to three weeks of work; the stretch goals come after it.
 - [x] Admin CLI: `user`, `token`, `audit`, `policy`
 - [x] Forward every updated ref, not just the tip
 - [x] End-to-end tests: real `git push` against a running gateway
-- [x] Red-team corpus: 61 planted secrets, 27 look-alikes, published
-      detection rate and false positive count (`make redteam`)
+- [x] Red-team corpus and a published [detection report](detection-report.md)
+      (`make redteam`): a main corpus that gates CI, look-alikes for the
+      false positive count, and a frontier of shapes the scanner misses,
+      reported rather than enforced
 - [x] Scan-time benchmark vs push size (`make bench`), plus the two
       optimisations it paid for: a batched `git cat-file` reader and a
       literal prefilter ahead of the regex layer (18-22x)
@@ -75,6 +77,14 @@ MVP was scoped at two to three weeks of work; the stretch goals come after it.
       the audit chain restarts. Deployment files are in `deploy/demo/`. The
       hosted instance at secopspipeline.bibektripathy.com is live (v0.3.0,
       behind Cloudflare Tunnel).
+- [x] Nine more secrets rules: Azure Storage keys, npm, PyPI, Vault, Twilio
+      API keys and auth tokens, SendGrid, and Slack and Discord webhooks, with
+      fixed severities (high for keys, medium for webhooks)
+- [x] The generic-assignment rule skips token-type URNs, plain URLs and
+      repeated-character placeholders, guarded by corpus cases for URLs that
+      do carry credentials
+- [x] The self-scan fails on a hold as well as a block
+      (`gateway scan -fail-on hold`)
 
 ## MVP remaining
 
@@ -110,8 +120,9 @@ Roughly in the order they pay off:
 Reviewers look at three things first, and all three are done:
 
 1. a README with an architecture diagram — **done**
-2. one measured result — **done**: 100% detection over 61 planted secrets
-   with 0 false positives, and 46 ms to scan a 200-file push
+2. one measured result — **done**: see
+   [Measured results](../README.md#measured-results), generated from the
+   [detection report](detection-report.md) and the [benchmark](benchmark.md)
 3. a short demo GIF — **done**: two, at the top of the README and in its
    reviewer-dashboard paragraph, recorded by `make demo-gif`
 
@@ -126,19 +137,46 @@ Per-file parallelism inside a single scanner is the other option, but the
 pool parallelises across plugins and there are only two; this becomes
 worth doing when SAST and IaC land.
 
+The nine newer secrets rules cost about 9% on a 500-file push (see
+[the benchmark](benchmark.md#nine-more-secrets-rules)). If that matters, the
+candidates are the per-line rule loop and the regex runs on lines with common
+literals ("sk", "token", "auth").
+
 ## Corpus work that remains
 
-The detection rate is 100% because every case was written against a rule
-that exists. The valuable next step is the opposite: add cases for shapes
-the scanner **misses**, and let the rate fall. Candidates are Azure
-connection strings, GCP service-account JSON, npm and PyPI publish tokens,
-HashiCorp Vault tokens, Twilio and SendGrid keys, and base64- or
-hex-wrapped credentials that defeat the pattern layer.
+The frontier now exists. Across both sets the scanner catches 80 of 85
+(94.1%), up from 67 of 85 (78.8%) before the nine rules; there are 43
+look-alike files and 0 false positives. The detection report's frontier
+section has the detail.
+
+The five that remain:
+
+- a pre-1.10 Vault `s.` token, which has no distinctive prefix
+- a hex-encoded AWS secret key line
+- a hex-encoded AWS access key id
+- base64 of a bare AWS secret key, with no key name or prefix even after
+  decoding
+- an unquoted password in a `.env` file
+
+What would catch them: a hex decoder next to the base64 one would catch the
+two hex cases. A dotenv-only unquoted variant of the generic rule is
+possible, but it needs its own look-alikes first, because unquoted
+secret-named values such as `DB_PASSWORD_FILE=/run/secrets/...` and `${VAR}`
+are mostly not secrets. The old Vault format and a bare base64 secret have
+nothing to anchor on.
+
+Next shapes to try: whatever a real leak report shows next. The rule is that
+a new shape goes in the frontier first.
 
 ## Honest gaps
 
 Things a reader should know are missing, rather than discover:
 
+- **Five measured credential shapes are not detected.** Two hex-encoded AWS
+  keys, base64 of a bare AWS secret key, a pre-1.10 Vault token and an
+  unquoted `.env` password; see [Corpus work that
+  remains](#corpus-work-that-remains) and the frontier section of the
+  [detection report](detection-report.md).
 - **Verification covers three providers.** Stripe keys, Google API keys,
   gateway tokens, JWTs, private keys, generic secret assignments and the nine
   rules added for Azure, npm, PyPI, Vault, Twilio, SendGrid, Slack webhooks and

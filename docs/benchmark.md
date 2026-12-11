@@ -191,6 +191,78 @@ no regression is claimed and the baseline tables are unchanged. The extra
 work is one pass over each line to find base64-alphabet runs, plus
 decode-and-check only for runs of 24+ characters.
 
+## Nine more secrets rules
+
+Nine rules were added to the secrets scanner: Azure Storage keys, npm, PyPI,
+Vault, Twilio API keys and auth tokens, SendGrid, and Slack and Discord
+webhooks. This is what they cost. Machine: Intel Xeon @ 2.10 GHz, 4 cores,
+Go 1.27.4, linux/amd64, nothing else running. "Before" is 07190b0 (no new
+rules), "after" is 11a1986 (the nine rules). Test binaries for both were
+built once and run alternately, 6 rounds of the whole `make bench` suite.
+Each cell is the median of 6. Delta is the change in medians, and is given
+only when a Mann-Whitney U test gives p < 0.05; otherwise it is "~".
+
+| Benchmark | Before | After | Delta | p |
+|---|---:|---:|---:|---|
+| `Scan` 1 file, 4 KB | 7.46 ms | 7.58 ms | ~ | 0.575 |
+| `Scan` 10 files, 4 KB | 8.59 ms | 8.47 ms | ~ | 0.810 |
+| `Scan` 50 files, 8 KB | 17.1 ms | 17.1 ms | ~ | 0.689 |
+| `Scan` 200 files, 8 KB | 45.0 ms | 46.6 ms | ~ | 0.128 |
+| `Scan` 500 files, 16 KB | 148 ms | 160 ms | ~ | 0.173 |
+| `Scan` 50 files, 256 KB | 170 ms | 176 ms | ~ | 0.128 |
+| `ScanWorkers` 1 worker | 35.9 ms | 37.8 ms | ~ | 0.066 |
+| `ScanWorkers` 2 workers | 36.1 ms | 38.1 ms | ~ | 0.230 |
+| `ScanWorkers` 4 workers | 36.2 ms | 39.7 ms | **+9.6%** | 0.020 |
+| `ScanWorkers` 8 workers | 35.0 ms | 38.4 ms | ~ | 0.066 |
+| secrets `ScanContent` (64 KB source-like) | 0.636 ms | 0.711 ms | **+11.7%** | 0.005 |
+| secrets `ScanContent`, this repo's Markdown (prose, not committed) | 7.91 ms | 8.56 ms | **+8.2%** | 0.005 |
+
+The prose row is a benchmark added only for this measurement and not
+committed. It scans this repository's Markdown, about 300 KB, where words
+like "task" and "disk" contain the "sk" literal of the twilio-api-key rule.
+The committed fixture's source-like text never contains "sk".
+
+Six rounds cannot separate a 5% change on the larger pushes from this
+machine's spread, so the 200- and 500-file pushes and the two `ScanContent`
+rows were also measured in 10 more alternating rounds. Pooled (n = 16 each):
+
+| Benchmark | Before | After | Delta | p |
+|---|---:|---:|---:|---|
+| `Scan` 200 files, 8 KB | 45.3 ms | 45.7 ms | ~ | 0.158 |
+| `Scan` 500 files, 16 KB | 145 ms | 158 ms | **+9.1%** | 0.018 |
+| secrets `ScanContent` (64 KB source-like) | 0.636 ms | 0.670 ms | **+5.4%** | 0.003 |
+| secrets `ScanContent`, prose (not committed) | 7.91 ms | 8.48 ms | **+7.3%** | 0.001 |
+
+### The twilio-api-key rule
+
+The `twilio-api-key` rule matches an `SK` prefix with no other anchor. The
+bar set before measuring: if it costs the 200- or 500-file push more than
+about 5%, also require "twilio" on the line. To check, 8 rules were compared with 9
+rules over 20 alternating rounds (n = 20). `Scan` 200 files: +0.8% (p =
+0.310, not significant). `Scan` 500 files: +2.5% (p = 0.140, not
+significant). Secrets `ScanContent`: +6.1% (p = 0.001) on source-like text
+and +6.4% (p = 0.001) on prose.
+
+It does not cost the pushes more than 5%, so the rule stays prefix-only. That
+way it still catches an SK key that has no "twilio" on its line. Its
+prefilter literal is "sk", because the prefilter matches literals against the
+ASCII-lowercased line and cannot hold a case-sensitive "SK". That is why
+prose, which is full of "sk", pays more than a push of code does.
+
+### Reading the numbers
+
+On whole pushes the nine rules cost nothing measurable up to 200 files, and
+about 9% at 500 files x 16 KB, where scanning, not git, dominates. The
+scanner alone is about 5% slower per byte on source-like text and about 7% on
+prose.
+
+Limits. This machine's run-to-run spread on the 500-file push is large
+(133-176 ms before), so single runs mean little; the pooled table is the
+better guide. Two binaries built separately can also differ by a few percent
+from code layout alone, which may be part of the `ScanContent` difference on
+source-like text, since that text contains no "sk". The README's cost table
+uses the "after" column of the first table above.
+
 ## Parallelism
 
 `BenchmarkScanWorkers` shows almost no difference between 1 and 8 workers.
@@ -204,7 +276,7 @@ above do not yet justify it.
 
 - Credential verification, which is off by default and is dominated by
   network round trips to the provider rather than by local work.
-- The dependency scanner, which is not implemented yet. It will add a
-  network call per push unless the OSV response cache lands with it.
+- The dependency scanner, which is dominated by the OSV network call. It is
+  off by default and its answers are cached.
 - Forwarding to upstream, which is a `git push` and costs what the
   developer's own push would have cost.

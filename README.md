@@ -245,18 +245,30 @@ Measured: [detection report](docs/detection-report.md) ·
 
 ## Measured results
 
-**Detection** — 61 planted secrets, plus 27
-look-alike negatives (UUIDs, git SHAs, checksums, public keys,
-`.env.example` templates, `os.Getenv` calls, CI secret interpolation):
+**Detection**, from the generated
+[detection report](docs/detection-report.md) (`make redteam`):
 
-| Planted | Detected | Look-alikes | False positives |
-|---:|---:|---:|---:|
-| 61 | **61 (100%)** | 27 | **0** |
+| Set | Planted | Detected |
+|---|---:|---:|
+| Main corpus (written against existing rules; gates CI at 95%) | 80 | **80 (100%)** |
+| Frontier (shapes found missing; reported, not enforced) | 5 | 0 |
+| **Both sets** | **85** | **80 (94.1%)** |
 
-*What that does not mean:* every case was written against a rule that already
-exists, so it shows **no regression**, not that nothing escapes. The corpus
-still earns its keep — it found two real gaps in the generic-assignment rule
-— and the **false positive count is the number that decides** whether
+Look-alike files: 43 (UUIDs, git SHAs, checksums, public keys,
+`.env.example` templates, `os.Getenv` calls, CI secret interpolation). False
+positives: **0**.
+
+Before the nine rules added for Azure Storage keys, npm, PyPI, Vault, Twilio,
+SendGrid, and Slack and Discord webhooks, the scanner caught 67 of the same
+85 (78.8%). The five it still misses: a pre-1.10 Vault `s.` token, a
+hex-encoded AWS secret key, a hex-encoded AWS access key id, base64 of a bare
+AWS secret key, and an unquoted password in a `.env` file.
+
+*What that does not mean:* every case in the main corpus was written against
+a rule that already exists, so its 100% shows **no regression**, not that
+nothing escapes. The honest number is the one across both sets: 80 of 85. The
+corpus still earns its keep — it found two real gaps in the generic-assignment
+rule — and the **false positive count is the number that decides** whether
 developers trust the tool or route around it.
 
 **Cost** — the scan time the gateway adds to a push (network transfer and
@@ -264,11 +276,13 @@ git's own packfile handling are excluded):
 
 | 1 file, 4 KB | 50 files, 8 KB | 200 files, 8 KB | 500 files, 16 KB |
 |---:|---:|---:|---:|
-| 8.0 ms | 18.7 ms | 47.0 ms | 142 ms |
+| 7.6 ms | 17.1 ms | 46.6 ms | 160 ms |
 
-Measured on an Intel Xeon @ 2.10 GHz (4 cores), median of 10 runs, with the
-Aho-Corasick prefilter; see [the benchmark](docs/benchmark.md) for the full
-table, the before/after comparison and setup, and reproduce with `make bench`.
+Measured on an Intel Xeon @ 2.10 GHz (4 cores), median of 6 runs, with the
+nine rules added since v0.3.1; see [the benchmark](docs/benchmark.md) for
+the full table, what the nine rules cost (about 9% on the 500-file push,
+nothing measurable on smaller ones), earlier before/after comparisons and
+setup, and reproduce with `make bench`.
 
 Writing these benchmarks found two problems that made the 200- and 500-file
 pushes 21× and 18× slower than they are now: a `git` process spawn per changed
