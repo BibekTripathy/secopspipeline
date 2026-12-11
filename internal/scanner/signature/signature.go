@@ -70,4 +70,4 @@ func (s *Scanner) Scan(_ context.Context, t *scanner.Target) ([]finding.Finding,
 // TODO(signature): verification currently relies on the git binary's own
 // keyring (%G? in gitutil). Sigstore/gitsign support means verifying a
 // certificate against the Fulcio root and the Rekor transparency log
-// instead, which is what the doc's stretch goal asks for.
+// instead, which is the roadmap's stretch goal.

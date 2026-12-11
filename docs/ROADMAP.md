@@ -1,7 +1,7 @@
 # Roadmap
 
-Derived from `Cloud & Security Project Ideas.pdf`, which sets the MVP at
-2–3 weeks and lists the stretch goals.
+What is done, what is not, and the gaps a reader should know about. The
+MVP was scoped at two to three weeks of work; the stretch goals come after it.
 
 ## Done
 
@@ -78,14 +78,14 @@ Derived from `Cloud & Security Project Ideas.pdf`, which sets the MVP at
 
 ## MVP remaining
 
-The doc's MVP line is "HTTP smart-git proxy, quarantine repo, secrets +
-dependency scanners, a YAML policy file, release/block, terminal output".
-All of it is now in place.
+The MVP is an HTTP smart-git proxy, a quarantine repo, secrets and
+dependency scanners, a YAML policy file, release and block verdicts, and
+terminal output. All of it is now in place.
 
 
 ## Stretch goals
 
-From the doc, roughly in the order they pay off:
+Roughly in the order they pay off:
 
 - [x] **Credential verification**: read-only checks for GitHub (`/user`),
       Slack (`auth.test`) and AWS (STS `GetCallerIdentity`), each off by
@@ -107,8 +107,7 @@ From the doc, roughly in the order they pay off:
 
 ## For the portfolio
 
-The doc is explicit about what reviewers look at, and all three are still
-open:
+Reviewers look at three things first, and all three are still open:
 
 1. a README with an architecture diagram — **done**
 2. one measured result — **done**: 100% detection over 61 planted secrets
