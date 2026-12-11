@@ -26,3 +26,12 @@ entries:
   - rule: commit-unsigned
     reason: commit signing is being rolled out, see TICKET-412
     expires: "2026-12-31"
+
+  # Azurite, the local Azure Storage emulator, publishes one well-known
+  # account key for devstoreaccount1, and azure-storage-key reports it the way
+  # aws-access-key-id reports AWS's documented example key. Scope the entry to
+  # the file that carries it so a real account key elsewhere is still caught.
+  - rule: azure-storage-key
+    path: "docker-compose.dev.yml"
+    reason: Azurite's published emulator account key for devstoreaccount1; grants nothing outside local development
+    expires: "2027-12-31"

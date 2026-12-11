@@ -37,7 +37,7 @@ Three layers, in increasing cost and decreasing false-positive rate.
 
 ### 1. Patterns
 
-Ten rule families, each anchored on a provider-specific prefix:
+Nineteen rule families, each anchored on a provider-specific prefix or name:
 
 | Rule | Catches |
 |---|---|
@@ -50,7 +50,41 @@ Ten rule families, each anchored on a provider-specific prefix:
 | `gateway-token` | this gateway's own `sqg_` tokens |
 | `private-key` | PEM private key headers |
 | `jwt` | three-segment signed tokens |
+| `azure-storage-key` | `AccountKey=` followed by an 88-character base64 key, as in a connection string |
+| `npm-token` | `npm_…` access tokens |
+| `pypi-token` | `pypi-AgE…` upload tokens for pypi.org and test.pypi.org |
+| `vault-token` | `hvs.` `hvb.` `hvr.` HashiCorp Vault tokens |
+| `twilio-api-key` | `SK` + 32 hex, the API key SID |
+| `twilio-auth-token` | `TWILIO_AUTH_TOKEN` + 32 hex, by variable name |
+| `sendgrid-api-key` | `SG.<id>.<secret>` |
+| `slack-webhook` | `hooks.slack.com/services/T…/B…/…` incoming webhook URLs |
+| `discord-webhook` | `discord.com/api/webhooks/<id>/<token>` URLs |
 | `generic-assigned-secret` | a long value assigned to a secret-named variable |
+
+**Severity.** The original ten rules report `medium`, raised to `high` when
+the entropy layer also fires on the value. The nine newer rules fix their
+severity instead, because a prefix- or name-anchored token is a credential
+whatever its entropy (a random npm token falls under the entropy threshold
+about 1.4% of the time, measured over 100,000 generated values, and would then
+only be held):
+
+- `high`: `azure-storage-key`, `npm-token`, `pypi-token`, `vault-token`,
+  `twilio-api-key` (the SID is an identifier, but its secret half has no
+  recognisable shape, so the SID is the one detectable sign of a leaked key
+  pair), `twilio-auth-token` and `sendgrid-api-key`.
+- `medium`: `slack-webhook` and `discord-webhook`, because a webhook can post
+  into one channel and cannot read anything.
+
+Under the example policy (`configs/policy.example.yaml`) `high` blocks and
+`medium` holds. `github-token` and `stripe-secret-key` keep the entropy rule,
+so about 1.4% and 3.7% of real tokens of those shapes come out `medium` and
+are held rather than blocked under the example policy (see the roadmap's
+honest gaps).
+
+`azure-storage-key` also reports the Azurite emulator's published account
+key, as `aws-access-key-id` reports AWS's documented example keys. Accept it
+with a baseline entry scoped to the file that carries it, as this repo does
+for AWS's examples; `configs/baseline.example.yaml` shows one.
 
 Rules are anchored on prefixes rather than "looks long and random" on
 purpose: **a rule that fires on anything high-entropy trains people to ignore
@@ -123,7 +157,7 @@ Every secrets finding has a status:
 | `unknown` | not checked, or the check was inconclusive | unchanged |
 
 The base severity is exactly what it is with verification off: `medium`, or
-`high` if the entropy layer also fires. Verification never lowers a
+`high` if the entropy layer also fires, or the rule's fixed severity. Verification never lowers a
 severity, so a rejected key keeps its base severity.
 
 Each finding's metadata key `verification_reason` says why it has its status:

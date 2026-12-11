@@ -419,6 +419,11 @@ func (m *matcher) line(line string, lineNo int, encoding string) {
 			sev = finding.SeverityHigh
 			meta["layer"] = "pattern+entropy"
 		}
+		// A rule with a fixed severity overrides the default; meta["layer"]
+		// still reports what the entropy layer found.
+		if rule.Severity > finding.SeverityInfo {
+			sev = rule.Severity
+		}
 
 		if m.where != "" {
 			lineNo = 0 // metadata is not a file: there is no line to point at

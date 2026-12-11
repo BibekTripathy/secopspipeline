@@ -4,8 +4,8 @@ Corpus seed `20261026`. Regenerate with `make redteam`.
 
 | Metric | Value |
 |---|---|
-| Planted secrets | 67 |
-| Detected | 67 |
+| Planted secrets | 80 |
+| Detected | 80 |
 | **Detection rate** | **100.0%** |
 | Look-alike files | 43 |
 | False positives | 0 |
@@ -16,14 +16,23 @@ Corpus seed `20261026`. Regenerate with `make redteam`.
 |---|---|---|
 | aws-access-key-id | 18 | 18 |
 | aws-secret-access-key | 3 | 3 |
+| azure-storage-key | 2 | 2 |
+| discord-webhook | 1 | 1 |
 | gateway-token | 1 | 1 |
 | generic-assigned-secret | 12 | 12 |
 | github-token | 13 | 13 |
 | google-api-key | 3 | 3 |
 | jwt | 3 | 3 |
+| npm-token | 2 | 2 |
 | private-key | 7 | 7 |
+| pypi-token | 1 | 1 |
+| sendgrid-api-key | 2 | 2 |
 | slack-token | 3 | 3 |
+| slack-webhook | 2 | 2 |
 | stripe-secret-key | 4 | 4 |
+| twilio-api-key | 1 | 1 |
+| twilio-auth-token | 1 | 1 |
+| vault-token | 1 | 1 |
 
 ## What this number means
 
@@ -48,26 +57,13 @@ and moves into the main corpus, so the two sets stay honest.
 
 | Set | Detected | Total | Rate |
 |---|---|---|---|
-| Main corpus | 67 | 67 | 100.0% |
-| Frontier | 0 | 18 | 0.0% |
-| **Overall** | **67** | **85** | **78.8%** |
+| Main corpus | 80 | 80 | 100.0% |
+| Frontier | 0 | 5 | 0.0% |
+| **Overall** | **80** | **85** | **94.1%** |
 
 | Case | File | Should be caught by | Result | Rule fired |
 |---|---|---|---|---|
-| `azure-storage-conn-string-in-appsettings` | `appsettings.json` | `azure-storage-key` (no such rule yet) | missed | none |
-| `azure-storage-conn-string-in-dotenv` | `.env` | `azure-storage-key` (no such rule yet) | missed | none |
-| `npm-token-in-npmrc` | `.npmrc` | `npm-token` (no such rule yet) | missed | none |
-| `npm-token-in-ci-env` | `.github/workflows/publish.yml` | `npm-token` (no such rule yet) | missed | none |
-| `pypi-token-in-pypirc` | `.pypirc` | `pypi-token` (no such rule yet) | missed | none |
-| `vault-token-in-dotenv` | `.env` | `vault-token` (no such rule yet) | missed | none |
-| `vault-legacy-token-in-script` | `scripts/bootstrap.sh` | `vault-token` (no such rule yet) | missed | none |
-| `twilio-api-key-in-dotenv` | `.env` | `twilio-api-key` (no such rule yet) | missed | none |
-| `twilio-sid-and-auth-token-in-dotenv` | `.env` | `twilio-auth-token` (no such rule yet) | missed | none |
-| `sendgrid-key-in-dotenv` | `.env` | `sendgrid-api-key` (no such rule yet) | missed | none |
-| `sendgrid-key-in-js` | `mailer/index.js` | `sendgrid-api-key` (no such rule yet) | missed | none |
-| `slack-webhook-in-workflow` | `.github/workflows/notify.yml` | `slack-webhook` (no such rule yet) | missed | none |
-| `slack-webhook-in-python` | `alerts/notify.py` | `slack-webhook` (no such rule yet) | missed | none |
-| `discord-webhook-in-js` | `bot/config.js` | `discord-webhook` (no such rule yet) | missed | none |
+| `vault-legacy-token-in-script` | `scripts/bootstrap.sh` | `vault-token` | missed | none |
 | `aws-secret-hex-in-script` | `deploy/bootstrap.sh` | `aws-secret-access-key` | missed | none |
 | `aws-key-id-hex-in-script` | `deploy/bootstrap.sh` | `aws-access-key-id` | missed | none |
 | `aws-secret-base64-in-yaml` | `config/app.yaml` | `aws-secret-access-key` | missed | none |
@@ -80,8 +76,21 @@ them, so they live in the main corpus and count toward its rate.
 
 | Case | File | Rule fired |
 |---|---|---|
+| `azure-storage-conn-string-in-appsettings` | `appsettings.json` | `azure-storage-key` |
+| `azure-storage-conn-string-in-dotenv` | `.env` | `azure-storage-key` |
 | `gcp-service-account-json` | `keys/deploy-sa.json` | `private-key` |
+| `npm-token-in-npmrc` | `.npmrc` | `npm-token` |
+| `npm-token-in-ci-env` | `.github/workflows/publish.yml` | `npm-token` |
+| `pypi-token-in-pypirc` | `.pypirc` | `pypi-token` |
+| `vault-token-in-dotenv` | `.env` | `vault-token` |
+| `twilio-api-key-in-dotenv` | `.env` | `twilio-api-key` |
+| `twilio-sid-and-auth-token-in-dotenv` | `.env` | `twilio-auth-token` |
 | `twilio-sid-and-auth-token-in-python` | `notify/sms.py` | `generic-assigned-secret` |
+| `sendgrid-key-in-dotenv` | `.env` | `sendgrid-api-key` |
+| `sendgrid-key-in-js` | `mailer/index.js` | `sendgrid-api-key` |
+| `slack-webhook-in-workflow` | `.github/workflows/notify.yml` | `slack-webhook` |
+| `slack-webhook-in-python` | `alerts/notify.py` | `slack-webhook` |
+| `discord-webhook-in-js` | `bot/config.js` | `discord-webhook` |
 | `github-token-base64-in-dotenv` | `.env` | `github-token` |
 
 ## Detection through the push path
@@ -89,7 +98,7 @@ them, so they live in the main corpus and count toward its rate.
 The rate above calls the scanner's `ScanContent` directly. To check that the
 real push path does not lose anything on the way, `TestDetectionThroughPush`
 (`test/redteam/push_test.go`) builds one temporary git repository holding the
-whole corpus (positives and look-alikes) spread over 11 commits, then adds an
+whole corpus (positives and look-alikes) spread over 13 commits, then adds an
 unrelated tip commit that deletes every corpus file. The net diff of the push
 is therefore just one harmless file; the secrets only survive in history. The
 test describes the push as `gateway.describe` does (`gitutil.NewCommits`,
@@ -99,8 +108,8 @@ or quarantine repo.
 
 | Path | Detected | Rate |
 |---|---|---|
-| `ScanContent` | 67/67 | 100.0% |
-| Push path (history only, 111 blobs) | 67/67 | 100.0% |
+| `ScanContent` | 80/80 | 100.0% |
+| Push path (history only, 124 blobs) | 80/80 | 100.0% |
 
 Look-alikes producing extra findings via the push path: 0 of 43. The test
 fails if the push-path rate drops below the `ScanContent` rate or if a

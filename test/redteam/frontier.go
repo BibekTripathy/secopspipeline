@@ -8,8 +8,10 @@ import (
 )
 
 // Generators for the credential shapes in newShapes. They mirror the real
-// provider formats; none of them has a matching rule unless a rule of the
-// same name exists in secrets.DefaultRules.
+// provider formats. Azure, npm, PyPI, Vault (hvs.), Twilio, SendGrid, Slack
+// webhook and Discord webhook shapes have a rule in secrets.DefaultRules;
+// the pre-1.10 Vault token, hex- and base64-encoded AWS values and an
+// unquoted generic password still have none.
 
 const lowerHex = "0123456789abcdef"
 
@@ -87,7 +89,7 @@ func newShapes() []Case {
 
 	// 1, 2: Azure storage connection strings.
 	k := g.azureAccountKey()
-	add(mkFrontier("azure-storage-conn-string-in-appsettings", "appsettings.json", "azure-storage-key", k, fmtLines(
+	add(mk("azure-storage-conn-string-in-appsettings", "appsettings.json", "azure-storage-key", k, fmtLines(
 		"{",
 		`  "ConnectionStrings": {`,
 		`    "Storage": "`+azureConn(k)+`"`,
@@ -96,7 +98,7 @@ func newShapes() []Case {
 	), "storage account key inside a connection string in JSON config"))
 
 	k = g.azureAccountKey()
-	add(mkFrontier("azure-storage-conn-string-in-dotenv", ".env", "azure-storage-key", k, fmtLines(
+	add(mk("azure-storage-conn-string-in-dotenv", ".env", "azure-storage-key", k, fmtLines(
 		"APP_ENV=production",
 		"AZURE_STORAGE_CONNECTION_STRING="+azureConn(k),
 	), "storage account key inside an unquoted connection string"))
@@ -121,13 +123,13 @@ func newShapes() []Case {
 
 	// 4, 5: npm.
 	npm := g.npmToken()
-	add(mkFrontier("npm-token-in-npmrc", ".npmrc", "npm-token", npm, fmtLines(
+	add(mk("npm-token-in-npmrc", ".npmrc", "npm-token", npm, fmtLines(
 		"registry=https://registry.npmjs.org/",
 		"//registry.npmjs.org/:_authToken="+npm,
 	), "npm access token in an .npmrc auth line"))
 
 	npm = g.npmToken()
-	add(mkFrontier("npm-token-in-ci-env", ".github/workflows/publish.yml", "npm-token", npm, fmtLines(
+	add(mk("npm-token-in-ci-env", ".github/workflows/publish.yml", "npm-token", npm, fmtLines(
 		"name: publish",
 		"on: push",
 		"jobs:",
@@ -141,7 +143,7 @@ func newShapes() []Case {
 
 	// 6: PyPI.
 	pypi := g.pypiToken()
-	add(mkFrontier("pypi-token-in-pypirc", ".pypirc", "pypi-token", pypi, fmtLines(
+	add(mk("pypi-token-in-pypirc", ".pypirc", "pypi-token", pypi, fmtLines(
 		"[pypi]",
 		"  username = __token__",
 		"  password = "+pypi,
@@ -149,7 +151,7 @@ func newShapes() []Case {
 
 	// 7, 8: Vault.
 	vt := g.vaultToken()
-	add(mkFrontier("vault-token-in-dotenv", ".env", "vault-token", vt, fmtLines(
+	add(mk("vault-token-in-dotenv", ".env", "vault-token", vt, fmtLines(
 		"VAULT_ADDR=https://vault.internal:8200",
 		"VAULT_TOKEN="+vt,
 	), "Vault service token (hvs. format) in an unquoted env file"))
@@ -165,14 +167,14 @@ func newShapes() []Case {
 	// 9, 10, 11: Twilio.
 	twKey := g.twilioAPIKey()
 	twSecret := g.twilioAPISecret()
-	add(mkFrontier("twilio-api-key-in-dotenv", ".env", "twilio-api-key", twKey, fmtLines(
+	add(mk("twilio-api-key-in-dotenv", ".env", "twilio-api-key", twKey, fmtLines(
 		"TWILIO_API_KEY="+twKey,
 		"TWILIO_API_SECRET="+twSecret,
 	), "Twilio API key SID and its secret, unquoted"))
 
 	twSID := g.twilioSID()
 	twAuth := g.hex(32)
-	add(mkFrontier("twilio-sid-and-auth-token-in-dotenv", ".env", "twilio-auth-token", twAuth, fmtLines(
+	add(mk("twilio-sid-and-auth-token-in-dotenv", ".env", "twilio-auth-token", twAuth, fmtLines(
 		"TWILIO_ACCOUNT_SID="+twSID,
 		"TWILIO_AUTH_TOKEN="+twAuth,
 	), "Twilio account auth token: 32 hex characters, unquoted"))
@@ -189,20 +191,20 @@ func newShapes() []Case {
 
 	// 12, 13: SendGrid.
 	sg := g.sendgridKey()
-	add(mkFrontier("sendgrid-key-in-dotenv", ".env", "sendgrid-api-key", sg, fmtLines(
+	add(mk("sendgrid-key-in-dotenv", ".env", "sendgrid-api-key", sg, fmtLines(
 		"MAIL_FROM=noreply@acme.example",
 		"SENDGRID_API_KEY="+sg,
 	), "SendGrid API key in an unquoted env file"))
 
 	sg = g.sendgridKey()
-	add(mkFrontier("sendgrid-key-in-js", "mailer/index.js", "sendgrid-api-key", sg, fmtLines(
+	add(mk("sendgrid-key-in-js", "mailer/index.js", "sendgrid-api-key", sg, fmtLines(
 		"const sgMail = require('@sendgrid/mail');",
 		"sgMail.setApiKey('"+sg+"');",
 	), "SendGrid API key passed to a client call"))
 
 	// 14, 15: Slack incoming webhooks.
 	wh := g.slackWebhook()
-	add(mkFrontier("slack-webhook-in-workflow", ".github/workflows/notify.yml", "slack-webhook", wh, fmtLines(
+	add(mk("slack-webhook-in-workflow", ".github/workflows/notify.yml", "slack-webhook", wh, fmtLines(
 		"name: notify",
 		"on: push",
 		"jobs:",
@@ -215,7 +217,7 @@ func newShapes() []Case {
 	), "Slack incoming webhook URL in a workflow env block"))
 
 	wh = g.slackWebhook()
-	add(mkFrontier("slack-webhook-in-python", "alerts/notify.py", "slack-webhook", wh, fmtLines(
+	add(mk("slack-webhook-in-python", "alerts/notify.py", "slack-webhook", wh, fmtLines(
 		"import requests",
 		"",
 		`WEBHOOK_URL = "`+wh+`"`,
@@ -223,7 +225,7 @@ func newShapes() []Case {
 
 	// 16: Discord webhook.
 	dw := g.discordWebhook()
-	add(mkFrontier("discord-webhook-in-js", "bot/config.js", "discord-webhook", dw, fmtLines(
+	add(mk("discord-webhook-in-js", "bot/config.js", "discord-webhook", dw, fmtLines(
 		`module.exports = { webhook: "`+dw+`" };`,
 	), "Discord webhook URL in a config module"))
 

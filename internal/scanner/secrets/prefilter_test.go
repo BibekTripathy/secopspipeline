@@ -271,6 +271,11 @@ func TestDefaultPrefilterKeepsSamples(t *testing.T) {
 		`db.pwd="abcdefghijklmnop"`,
 		`publishCredential="abcdefghijklmnopqrst"`,
 	}
+	// One generated line per rule added for Azure, npm, PyPI, Vault, Twilio,
+	// SendGrid, Slack and Discord; built at run time (see newrules_test.go).
+	for _, c := range newRuleCases() {
+		samples = append(samples, c.line)
+	}
 	cand := make([]bool, len(DefaultRules))
 	var buf []int
 	for _, line := range samples {

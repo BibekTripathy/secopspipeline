@@ -140,8 +140,9 @@ hex-wrapped credentials that defeat the pattern layer.
 Things a reader should know are missing, rather than discover:
 
 - **Verification covers three providers.** Stripe keys, Google API keys,
-  gateway tokens, JWTs, private keys and generic secret assignments have no
-  provider, so their findings are always `unknown` (reason `no_provider`). For those, a rotated example key and a live
+  gateway tokens, JWTs, private keys, generic secret assignments and the nine
+  rules added for Azure, npm, PyPI, Vault, Twilio, SendGrid, Slack webhooks and
+  Discord webhooks have no provider, so their findings are always `unknown` (reason `no_provider`). For those, a rotated example key and a live
   production key look the same to the policy engine.
 - **`ghs_` installation tokens stay `unknown`.** GitHub's `/user` endpoint
   refuses them, so they cannot be checked this way.
@@ -152,6 +153,12 @@ Things a reader should know are missing, rather than discover:
 - **Verification adds latency to pushes.** A push that contains verifiable
   credentials can wait up to `push_budget` (10 seconds by default) for the
   providers.
+- **Severity of GitHub and Stripe tokens depends on entropy.** About 1.4% of
+  real `ghp_` tokens and 3.7% of real `sk_live_` keys fall under the entropy
+  threshold, come out `medium` and are held rather than blocked under the
+  example policy. The nine newer rules use a fixed severity for this reason;
+  moving the older ones over changes what existing policies do, so it is left
+  for a deliberate change.
 - **Dashboard sessions are in memory.** A gateway restart logs every reviewer
   out. (Revoking a token, or disabling its user, does end a session at once.)
 - **Rate-limit state is in memory too.** The failed-login and failed-token

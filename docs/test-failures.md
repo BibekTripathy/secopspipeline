@@ -908,6 +908,19 @@ was changed.
 - Not fixed by this: another process can still take a reserved port before the
   gateway binds it; that fails differently (bind: address already in use) and has not been observed.
 
+## TestNewRuleSeverityAndVerdict, case npm-token-in-ci-env (test/redteam/severity_test.go), first run
+
+- Error: `severity_test.go:64: npm-token-in-ci-env: npm-token severity = medium, want high` /
+  `severity_test.go:75: npm-token-in-ci-env: verdict = hold, want block`
+- Suspected cause: the design, not the test: the new key rules were given the
+  default severity on the assumption that real keys always clear the 4.5
+  bits/char base64 threshold; this case's generated token scores 4.484. Measured
+  over 100,000 generated values, IsHighEntropy is false for 1.44% of npm tokens,
+  0% of SendGrid, Vault, PyPI and Azure values and 0.01% of Twilio auth tokens.
+- Fix: the seven key and token rules get a fixed high severity, like
+  twilio-api-key; the test and its expectations are unchanged.
+- Noted, not changed: github-token (1.40%) and stripe-secret-key (3.70%) have the same exposure under the entropy rule; recorded in the roadmap's honest gaps.
+
 ## TestDemoTamperNoAnchorCases/a_rewrite_after_the_newest_anchor_is_not_caught (test/e2e/demo_tamper_e2e_test.go), full -race run under load
 
 - Error: `demo_tamper_e2e_test.go:864: unexpected EOF` /

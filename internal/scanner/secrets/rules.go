@@ -17,6 +17,8 @@ package secrets
 import (
 	"regexp"
 	"strings"
+
+	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
 )
 
 // Rule is one pattern-based detection.
@@ -40,6 +42,11 @@ type Rule struct {
 	// why TestPrefiltersDoNotHideMatches checks the two against each
 	// other over the whole corpus.
 	Literals []string
+
+	// Severity, when above SeverityInfo (its zero value), fixes the base
+	// severity of every match of the rule instead of the default: medium, raised to high when the entropy layer also
+	// fires. Verification can still raise a verified credential to critical.
+	Severity finding.Severity
 
 	// Ignore, when set, rejects a match whose captured value has the rule's
 	// shape but is not a credential. The scanner and Mask both skip an ignored
@@ -214,5 +221,96 @@ var DefaultRules = []Rule{
 			"password", "passwd", "pwd", "secret", "token", "auth", "credential",
 			"apikey", "api_key", "api-key", "api.key",
 		},
+	},
+	{
+		// The six rules below that fix a high severity (azure-storage-key,
+		// npm-token, pypi-token, vault-token, twilio-auth-token,
+		// sendgrid-api-key) do so because a prefix- or name-anchored token is
+		// a credential whatever its entropy, and a real npm token falls under
+		// the entropy threshold about 1.4% of the time, so the default would
+		// sometimes only hold it.
+		ID:          "azure-storage-key",
+		Description: "Azure Storage account key",
+		Pattern:     regexp.MustCompile(`(?i)AccountKey=([A-Za-z0-9+/]{86}==)`),
+		Literals:    []string{"accountkey="},
+		// Also reports the Azurite emulator's published key, as
+		// aws-access-key-id reports AWS's documented example key: accept it
+		// with a baseline entry.
+		Severity: finding.SeverityHigh,
+	},
+	{
+		ID:          "npm-token",
+		Description: "npm access token",
+		Pattern:     regexp.MustCompile(`\b(npm_[A-Za-z0-9]{36})\b`),
+		Literals:    []string{"npm_"},
+		Severity:    finding.SeverityHigh,
+	},
+	{
+		// The fixed base64 header of a pypi.org or test.pypi.org macaroon.
+		ID:          "pypi-token",
+		Description: "PyPI API token",
+		Pattern:     regexp.MustCompile(`\b(pypi-AgE(?:IcHlwaS5vcmc|NdGVzdC5weXBpLm9yZw)[A-Za-z0-9_-]{50,})`),
+		Literals:    []string{"pypi-age"},
+		Severity:    finding.SeverityHigh,
+	},
+	{
+		ID:          "vault-token",
+		Description: "HashiCorp Vault token",
+		Pattern:     regexp.MustCompile(`\b(hv[sbr]\.[A-Za-z0-9_-]{24,})`),
+		Literals:    []string{"hvs.", "hvb.", "hvr."},
+		Severity:    finding.SeverityHigh,
+	},
+	{
+		// The prefilter matches literals against the ASCII-lowercased line,
+		// so it cannot hold a case-sensitive "SK": the literal is "sk" and
+		// the case-sensitive check is in the pattern (uppercase SK, lowercase
+		// hex, word boundaries both sides).
+		//
+		// The SID is an identifier, but its secret half has no recognisable
+		// shape, so the SID is the one detectable sign of a leaked key pair:
+		// hence a fixed high.
+		ID:          "twilio-api-key",
+		Description: "Twilio API key SID",
+		Pattern:     regexp.MustCompile(`\b(SK[0-9a-f]{32})\b`),
+		Literals:    []string{"sk"},
+		Severity:    finding.SeverityHigh,
+	},
+	{
+		// Anchored on the variable name, like aws-secret-access-key, because
+		// the token itself is 32 bare hex characters.
+		ID:          "twilio-auth-token",
+		Description: "Twilio auth token",
+		Pattern:     regexp.MustCompile(`(?i)twilio[_.-]?auth[_.-]?token["']?\s*[:=]\s*["']?([0-9a-f]{32})\b`),
+		Literals:    []string{"twilio"},
+		Severity:    finding.SeverityHigh,
+	},
+	{
+		ID:          "sendgrid-api-key",
+		Description: "SendGrid API key",
+		Pattern:     regexp.MustCompile(`\b(SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})\b`),
+		Literals:    []string{"sg."},
+		Severity:    finding.SeverityHigh,
+	},
+	{
+		// The secret segment must contain a lowercase letter, which keeps
+		// Slack's documented all-X placeholder silent (a real 24-character
+		// segment lacks one with probability about 1e-6).
+		//
+		// Fixed medium: a webhook can post into one channel; it cannot read
+		// anything.
+		ID:          "slack-webhook",
+		Description: "Slack incoming webhook URL",
+		Pattern:     regexp.MustCompile(`hooks\.slack\.com/services/(T[A-Z0-9]{8,12}/B[A-Z0-9]{8,12}/[A-Z0-9]*[a-z][A-Za-z0-9]*)`),
+		Literals:    []string{"hooks.slack.com/services/"},
+		Severity:    finding.SeverityMedium,
+	},
+	{
+		// Fixed medium, like slack-webhook: it can post into one channel and
+		// read nothing.
+		ID:          "discord-webhook",
+		Description: "Discord webhook URL",
+		Pattern:     regexp.MustCompile(`discord(?:app)?\.com/api/webhooks/([0-9]{17,20}/[A-Za-z0-9_-]{60,80})`),
+		Literals:    []string{"discord.com/api/webhooks/", "discordapp.com/api/webhooks/"},
+		Severity:    finding.SeverityMedium,
 	},
 }
