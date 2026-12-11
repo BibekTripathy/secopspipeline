@@ -3,7 +3,7 @@ PKG     := github.com/BibekTripathy/SecOpsPipeline
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X $(PKG)/internal/gateway.Version=$(VERSION)
 
-.PHONY: all build test vet fmt lint cover clean run bench race redteam docker docker-smoke ci scan web web-check dom-test
+.PHONY: all build test vet fmt lint cover clean run bench race redteam docker docker-smoke ci scan web web-check dom-test demo-gif
 
 all: fmt vet test build
 
@@ -85,6 +85,11 @@ web-check: web
 # prerequisites are missing.
 dom-test:
 	DASHBOARD_DOM_TEST=1 go test -race -count=1 -run TestDashboardDOMRedaction -v ./test/e2e/
+
+# Re-record docs/media/push.gif and dashboard.gif against a throwaway gateway.
+# Needs vhs, ttyd, ffmpeg, node and Playwright; installs nothing itself.
+demo-gif:
+	scripts/demo-gif/run.sh
 
 # Everything the CI pipeline checks, runnable locally.
 ci: fmt vet scan

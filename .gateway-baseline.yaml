@@ -107,3 +107,39 @@ entries:
     path: "configs/*"
     reason: >-
       Example configuration shipped for documentation, never deployed.
+
+  - rule: aws-secret-access-key
+    scanner: secrets
+    path: "scripts/demo-gif/push.tape"
+    reason: >-
+      AWS's own published example secret access key, typed on screen in the
+      demo GIF recording so the viewer sees it get blocked. It belongs to no
+      account and grants nothing. Scoped to this one file and rule, so a real
+      key committed anywhere else is still reported.
+
+  - rule: generic-assigned-secret
+    scanner: secrets
+    path: "scripts/demo-gif/push.tape"
+    reason: >-
+      The same AWS published example secret access key as the aws-secret-access-key
+      entry above, matched a second time as a secret-named assignment
+      (`awsSecretAccessKey = "..."`). It grants nothing. Scoped to this one
+      file and rule, so a real credential committed anywhere else is still
+      reported.
+
+  - rule: aws-access-key-id
+    scanner: secrets
+    path: "scripts/demo-gif/push.tape"
+    reason: >-
+      AWS's own published example access key id, typed on screen in the demo
+      GIF recording so the viewer sees it get held for a reviewer. It belongs
+      to no account and grants nothing. Scoped to this one file and rule, so a
+      real key committed anywhere else is still reported.
+
+  - rule: generic-assigned-secret
+    scanner: secrets
+    path: "scripts/demo-gif/run.sh"
+    reason: >-
+      Not a credential: the review-token variable in the demo pipeline holds a
+      file PATH, and that file holds a throwaway token that is never printed. Scoped to this one file and rule, so a real
+      credential committed anywhere else is still reported.

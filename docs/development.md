@@ -25,10 +25,42 @@ the end-to-end suite drives a real `git push`.
 | `make ci` | everything CI checks |
 | `make docker` | build the container image |
 | `make docker-smoke` | build it, then prove it serves a real push |
+| `make demo-gif` | re-record the demo GIFs in `docs/media/` ([details](#demo-gifs)) |
 
 **Run `make race`.** Four things are concurrent: the scanner worker pool, the
 hook socket server, the metrics registry, and the in-flight push map that
 hands context from the HTTP handler to the hook callback.
+
+---
+
+## Demo GIFs
+
+`make demo-gif` runs `scripts/demo-gif/run.sh`, which re-records two GIFs
+against a real `gateway serve` in a temp directory (built from this checkout,
+on 127.0.0.1, removed on exit):
+
+- `docs/media/push.gif`: a terminal (VHS, `push.tape`) pushing a clean commit
+  (released), AWS's example secret key (blocked), the fixed commit (released)
+  and AWS's example access key id (held).
+- `docs/media/dashboard.gif`: a headless Chromium (Playwright,
+  `dashboard.mjs`) signing in as the reviewer, opening that held push,
+  approving it and showing the overview.
+
+Prerequisites (nothing is installed for you). On Arch:
+`sudo pacman -S vhs ttyd ffmpeg nodejs npm`, then
+`cd web && npm ci && npx playwright install chromium` (or set
+`PW_CHROMIUM_PATH` to a Chromium binary). Go and git are needed as always.
+
+The tokens are throwaway: created for the run, kept in 0600 files, read by git
+through a credential helper and by the browser script from a file, never in a
+remote URL, an env file or on screen (the login field is a password field).
+Only AWS's published example keys appear. Ports default to 18080 (git) and
+19090 (admin); override with `DEMO_GIT_PORT` / `DEMO_ADMIN_PORT`.
+
+Each GIF must stay under 5 MB (`MAX_GIF_BYTES`). To shrink the dashboard GIF
+lower `FPS` (default 12) or `GIF_WIDTH` (default 900), for example
+`FPS=8 GIF_WIDTH=800 make demo-gif`. The terminal GIF is sized by the `Set`
+lines at the top of `push.tape`.
 
 ---
 
