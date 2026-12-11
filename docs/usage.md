@@ -161,10 +161,13 @@ gateway scan -baseline base.yaml .      # honour accepted findings
 gateway scan -sarif out.json .          # machine-readable output
 gateway scan -quiet .                   # just the verdict line
 gateway scan -deps .                    # also check dependencies against OSV
+gateway scan -fail-on hold .            # a hold fails too, not only a block
 ```
 
 It exits non-zero on a `block` verdict, so it works as a pre-commit hook or a
-CI step with no extra glue:
+CI step with no extra glue. A `hold` verdict exits 0 unless you pass
+`-fail-on hold` (see the table below). The exit status is the same with
+`-quiet` and `-sarif`:
 
 ```sh
 # .git/hooks/pre-commit
@@ -185,6 +188,7 @@ silently passing.
 
 | Flag | Default | Meaning |
 |---|---|---|
+| `-fail-on` | `block` | verdict that makes the scan exit non-zero: `block`, or `hold` (hold and block both fail). Any other value is a usage error |
 | `-deps` | off | also check dependency manifests against OSV |
 | `-osv-endpoint` | `https://api.osv.dev` | OSV API to query; point it at a mirror when air-gapped, or at a stub in tests |
 | `-osv-timeout` | scanner default (30s) | bound on the OSV query |

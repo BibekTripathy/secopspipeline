@@ -60,9 +60,11 @@ docker-smoke: docker
 # Scan this repository with its own rules. The gateway should be able
 # to pass the checks it enforces on everyone else. -deps also checks go.mod
 # and web/package-lock.json for known-vulnerable packages, so it needs
-# network access to the OSV API (api.osv.dev).
+# network access to the OSV API (api.osv.dev). -fail-on hold means a hold
+# verdict fails too, not only a block: a finding must be fixed or baselined
+# with a reason. CI runs this target, so local and CI agree.
 scan: build
-	./bin/$(BINARY) scan -deps -baseline .gateway-baseline.yaml -policy configs/policy.example.yaml .
+	./bin/$(BINARY) scan -deps -fail-on hold -baseline .gateway-baseline.yaml -policy configs/policy.example.yaml .
 
 # --- reviewer dashboard (web/) --------------------------------------
 

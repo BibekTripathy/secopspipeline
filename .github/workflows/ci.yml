@@ -121,7 +121,9 @@ jobs:
       # The gateway gates itself: secrets and IaC rules over the whole
       # tree, plus an OSV check of go.mod and web/package-lock.json
       # (-deps, which needs the network). A vulnerable dependency, or an
-      # OSV outage under fail_closed, fails the job.
+      # OSV outage under fail_closed, fails the job. A hold verdict fails
+      # it too (make scan passes -fail-on hold), so a finding has to be
+      # fixed or baselined with a reason.
       - name: make scan
         run: make scan
 

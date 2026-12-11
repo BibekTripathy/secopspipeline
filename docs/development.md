@@ -113,7 +113,7 @@ make scan
 ```
 
 The gateway should pass the checks it enforces on everyone else. This runs
-`bin/gateway scan -deps` over the repository with
+`bin/gateway scan -deps -fail-on hold` over the repository with
 [`.gateway-baseline.yaml`](../.gateway-baseline.yaml) and
 `configs/policy.example.yaml`. Besides the secrets and IaC rules it checks the
 dependency manifests — `go.mod` and `web/package-lock.json` (the frontend's
@@ -122,9 +122,12 @@ the [OSV](https://osv.dev) API, so `make scan` needs network access to
 `api.osv.dev`. If OSV cannot be reached the policy's `fail_closed` applies and
 the scan fails, rather than passing unchecked.
 
+The self-scan fails on a `hold` verdict as well as a `block`. A finding has to
+be fixed, or baselined with a reason, before it passes.
+
 It also runs in CI (the `self-scan` job in
 [`ci.yml`](../.github/workflows/ci.yml)), so a pull request that adds a
-vulnerable dependency, or a secret, fails.
+vulnerable dependency, a secret, or anything the policy would hold, fails.
 
 It found two real bugs:
 
@@ -149,6 +152,7 @@ and PR:
 | `test` — gofmt, vet, build, `-race`, coverage | yes |
 | `detection corpus` | yes |
 | `govulncheck` | yes |
+| `self-scan` — `make scan`, fails on hold or block | yes |
 | `benchmark` | no — runners are too noisy |
 
 `govulncheck` is gating because a tool that reports other people's vulnerable

@@ -37,11 +37,16 @@ func runScan(args []string) error {
 	baselineFile := fs.String("baseline", "", "baseline of accepted findings")
 	sarifOut := fs.String("sarif", "", "also write a SARIF report to this path")
 	quiet := fs.Bool("quiet", false, "print only the verdict line")
+	failOn := fs.String("fail-on", "block", "verdict that makes the scan exit non-zero: block, or hold (hold and block both fail)")
 	checkDeps := fs.Bool("deps", false, "also check dependency manifests (package-lock.json, go.mod, requirements.txt) against OSV; needs network access")
 	osvEndpoint := fs.String("osv-endpoint", deps.DefaultOSVEndpoint, "OSV API endpoint used by -deps")
 	osvTimeout := fs.Duration("osv-timeout", 0, "bound on the -deps OSV query (0 = the scanner's default)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	if *failOn != "block" && *failOn != "hold" {
+		return fmt.Errorf("scan: -fail-on must be block or hold, got %q", *failOn)
 	}
 
 	paths := fs.Args()
@@ -119,9 +124,13 @@ func runScan(args []string) error {
 	}
 
 	// A non-zero exit makes this usable as a pre-commit hook or a CI
-	// step without any extra glue.
+	// step without any extra glue. The exit status is the same with
+	// -quiet and with -sarif: only the verdict and -fail-on decide it.
 	if decision.Verdict == policy.Block {
 		return fmt.Errorf("%d finding(s) and %d scanner error(s) would block this push", len(findings), scannerErrors)
+	}
+	if decision.Verdict == policy.Hold && *failOn == "hold" {
+		return fmt.Errorf("%d finding(s) and %d scanner error(s) would hold this push for review (-fail-on hold)", len(findings), scannerErrors)
 	}
 	return nil
 }
