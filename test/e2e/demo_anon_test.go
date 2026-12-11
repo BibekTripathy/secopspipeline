@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -163,8 +164,15 @@ func TestDemoAnonymousPushReleasedAndPrivate(t *testing.T) {
 		t.Errorf("bad token to a demo repo = %d, want 401", resp.StatusCode)
 	}
 
-	if !strings.Contains(f.Logs(), "client_ip=demo-visitor:") {
-		t.Errorf("serve's logs do not carry the hashed visitor:\n%s", f.Logs())
+	// The line is written by the serve process and copied into f.Logs()
+	// asynchronously, so it may arrive just after the 401.
+	logDeadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(f.Logs(), "client_ip=demo-visitor:") {
+		if time.Now().After(logDeadline) {
+			t.Errorf("serve's logs do not carry the hashed visitor:\n%s", f.Logs())
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	assertNoRawIP(t, f, visitorIP)
 }

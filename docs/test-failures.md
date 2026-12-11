@@ -940,3 +940,9 @@ was changed.
 - Fix: the proxy buffers the request body (`io.ReadAll`, replaced with a `bytes.Reader`, `ContentLength` set)
   before handing it to the ReverseProxy, so the Transport's final body read never touches a closed body.
   No assertion changed; `FlushInterval: -1` kept for the live-feed SSE tests.
+
+## TestDemoAnonymousPushReleasedAndPrivate (test/e2e/demo_anon_test.go), full -race run
+
+- Error: `demo_anon_test.go:167: serve's logs do not carry the hashed visitor:` followed by the captured log, which ends at `level=INFO msg="push refused at admission"` and has no `client_ip=demo-visitor:` line.
+- Suspected cause: the test's own wrong-token request produces the only such line (`level=WARN msg="rejected push credential" client_ip=demo-visitor:<hash>`, written by the gateway). The fixture copies serve's output into `f.Logs()` asynchronously, and the check ran right after the HTTP 401 came back, so it could read the buffer before the line arrived. The gateway logged the line correctly; the assertion raced the log copy. `demo_reset_test.go` had the same one-shot pattern for "demo reset observed".
+- Fix: both checks poll for up to 10 seconds before reporting; the assertions and messages are unchanged.

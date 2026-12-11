@@ -192,8 +192,15 @@ func TestDemoResetFromAnotherProcessEndsSessions(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if !strings.Contains(f.Logs(), "demo reset observed") {
-		t.Errorf("serve never logged that it observed the reset:\n%s", f.Logs())
+	// The line is written by the serve process and copied into f.Logs()
+	// asynchronously, so it may arrive just after the 401.
+	logDeadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(f.Logs(), "demo reset observed") {
+		if time.Now().After(logDeadline) {
+			t.Errorf("serve never logged that it observed the reset:\n%s", f.Logs())
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 
 	// A fresh login sees an intact, empty overview built from the new chain.
