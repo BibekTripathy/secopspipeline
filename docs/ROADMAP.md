@@ -107,7 +107,8 @@ Roughly in the order they pay off:
 
 ## For the portfolio
 
-Reviewers look at three things first, and all three are still open:
+Reviewers look at three things first. Two are done; the demo GIF is still
+open:
 
 1. a README with an architecture diagram — **done**
 2. one measured result — **done**: 100% detection over 61 planted secrets
