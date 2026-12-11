@@ -890,3 +890,20 @@ was changed.
   the same reasoning as the existing entry for `internal/demo/web/landing.go`.
   The README keeps the real example value; nothing was split or encoded to
   get past the scanner, and a real key anywhere else is still reported.
+
+## TestRefAndAuthorSecretsBlockedByDefaultPolicy/author-name (test/e2e/dashboard_metadata_secrets_test.go), full -race run under load
+
+- Error: `dashboard_metadata_secrets_test.go:164: gateway user: exit status 1` /
+  `gateway: invalid config /tmp/TestRefAndAuthorSecretsBlockedByDefaultPolicyauthor-name111389327/001/gateway.yaml: admin_listen must differ from listen, or /metrics is exposed to anyone who can push`
+- Suspected cause: a harness flake, not product code. `freeAddr` in
+  test/e2e/support_test.go binds 127.0.0.1:0, closes the listener and returns
+  the address. The kernel can hand that just-released port to the next bind(0),
+  so the serve fixture's two consecutive calls (GitAddr and AdminAddr in
+  test/e2e/serve_fixture_test.go) returned the same address. The gateway's
+  config validation correctly refused listen == admin_listen. More likely when
+  another test run is loading the machine.
+- Fix: `freeAddr` remembers every address it has returned in the test binary
+  and never returns one twice (it retries up to 100 times). TestFreeAddrNeverRepeats
+  checks that property directly. Config validation and every assertion are unchanged.
+- Not fixed by this: another process can still take a reserved port before the
+  gateway binds it; that fails differently (bind: address already in use) and has not been observed.

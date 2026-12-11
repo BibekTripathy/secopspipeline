@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -34,17 +35,48 @@ func run(t *testing.T, dir string, name string, args ...string) string {
 	return string(out)
 }
 
+var (
+	// freeAddrMu guards freeAddrSeen. The kernel can hand a port that
+	// freeAddr just released to the very next bind(0), so a fixture that
+	// asks for two addresses (for example the gateway's listen and admin
+	// listen) could get the same one twice. The gateway rejects that config.
+	freeAddrMu   sync.Mutex
+	freeAddrSeen = map[string]bool{}
+)
+
 // freeAddr reserves a loopback port and releases it, so the gateway can
-// bind it without the tests colliding when run in parallel.
+// bind it without the tests colliding when run in parallel. It never
+// repeats an address within this test binary.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve port: %v", err)
+	freeAddrMu.Lock()
+	defer freeAddrMu.Unlock()
+	for i := 0; i < 100; i++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("reserve port: %v", err)
+		}
+		addr := ln.Addr().String()
+		ln.Close()
+		if !freeAddrSeen[addr] {
+			freeAddrSeen[addr] = true
+			return addr
+		}
 	}
-	addr := ln.Addr().String()
-	ln.Close()
-	return addr
+	t.Fatalf("freeAddr: no fresh loopback port after 100 tries")
+	return ""
+}
+
+// TestFreeAddrNeverRepeats checks the property freeAddr exists to provide.
+func TestFreeAddrNeverRepeats(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 200; i++ {
+		addr := freeAddr(t)
+		if seen[addr] {
+			t.Errorf("freeAddr returned %s twice (call %d)", addr, i)
+		}
+		seen[addr] = true
+	}
 }
 
 // waitReachable blocks until the gateway accepts connections.
