@@ -1,7 +1,7 @@
-# Commit Quarantine Gateway
+# SecOpsPipeline
 
-**A git proxy that holds every push in quarantine, scans it, and forwards it
-upstream only if policy allows.**
+**A commit quarantine gateway: a git proxy that holds every push in
+quarantine, scans it, and forwards it upstream only if policy allows.**
 
 A pre-commit hook is advice. `git push --no-verify` skips it, and so does a
 push from CI, a web editor, or any machine where the hook was never

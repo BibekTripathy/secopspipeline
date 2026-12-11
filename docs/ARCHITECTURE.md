@@ -1,4 +1,4 @@
-# Architecture
+# SecOpsPipeline architecture
 
 ## The property everything else serves
 
