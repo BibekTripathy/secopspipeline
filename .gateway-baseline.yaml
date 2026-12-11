@@ -52,6 +52,31 @@ entries:
       file and rule (the format has no line or fingerprint match), so a
       real credential committed to any other file is still reported.
 
+  - rule: generic-assigned-secret
+    scanner: secrets
+    path: "internal/dashboard/decide.go"
+    reason: >-
+      Machine-readable error code constant, not a credential: the constant
+      codeNoteContainsSecret holds the error code note_contains_secret. It
+      is named after the secret check it reports, and the rule fires only
+      because of that name and the code's length (12+ characters). The
+      line is described here rather than quoted, because quoting it would
+      trip the same rule in this file. Scoped to this one file and rule, so
+      a real credential committed anywhere else is still reported.
+    expires: "2027-06-30"
+
+  - rule: generic-assigned-secret
+    scanner: secrets
+    path: "internal/dashboard/guard.go"
+    reason: >-
+      Code comment, not a credential: it quotes a JSON example, a key named
+      author with the value dependabot[bot], to explain why the dashboard
+      scans decoded JSON values. The key contains "auth" and the value is
+      15 characters long. Described rather than quoted here, for the same
+      reason as the entry above. Scoped to this one file and rule, so a
+      real credential committed anywhere else is still reported.
+    expires: "2027-06-30"
+
   - scanner: secrets
     path: "test/redteam/*"
     reason: >-
